@@ -90,7 +90,7 @@ trait EthRpc<
     async fn call(
         &self,
         tx: TXR,
-        block: BlockId,
+        block: Option<BlockId>,
         state_overrides: Option<StateOverride>,
     ) -> Result<Bytes, ErrorObjectOwned>;
     #[method(name = "estimateGas")]
@@ -104,7 +104,7 @@ trait EthRpc<
     async fn create_access_list(
         &self,
         tx: TXR,
-        block: BlockId,
+        block: Option<BlockId>,
         state_overrides: Option<StateOverride>,
     ) -> Result<AccessListResult, ErrorObjectOwned>;
     #[method(name = "chainId")]
@@ -259,9 +259,10 @@ impl<N: NetworkSpec>
     async fn call(
         &self,
         tx: N::TransactionRequest,
-        block: BlockId,
+        block: Option<BlockId>,
         state_overrides: Option<StateOverride>,
     ) -> Result<Bytes, ErrorObjectOwned> {
+        let block = block.unwrap_or(BlockId::latest());
         convert_err(self.client.call(&tx, block, state_overrides).await)
     }
 
@@ -283,9 +284,10 @@ impl<N: NetworkSpec>
     async fn create_access_list(
         &self,
         tx: N::TransactionRequest,
-        block: BlockId,
+        block: Option<BlockId>,
         state_overrides: Option<StateOverride>,
     ) -> Result<AccessListResult, ErrorObjectOwned> {
+        let block = block.unwrap_or(BlockId::latest());
         convert_err(
             self.client
                 .create_access_list(&tx, block, state_overrides)
@@ -541,5 +543,178 @@ async fn handle_checkpoint_subscription(
                 .await;
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use alloy::rpc::types::TransactionRequest;
+    use async_trait::async_trait;
+    use helios_ethereum::spec::Ethereum;
+    use jsonrpsee::core::params::ArrayParams;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct BlockRecorder(Mutex<Vec<BlockId>>);
+
+    #[async_trait]
+    impl HeliosApi<Ethereum> for BlockRecorder {
+        async fn call(
+            &self,
+            _: &TransactionRequest,
+            block_id: BlockId,
+            _: Option<StateOverride>,
+        ) -> Result<Bytes> {
+            self.0.lock().unwrap().push(block_id);
+            Ok(Bytes::new())
+        }
+        async fn create_access_list(
+            &self,
+            _: &TransactionRequest,
+            block_id: BlockId,
+            _: Option<StateOverride>,
+        ) -> Result<AccessListResult> {
+            self.0.lock().unwrap().push(block_id);
+            Ok(AccessListResult::default())
+        }
+        async fn wait_synced(&self) -> Result<()> {
+            unimplemented!()
+        }
+        async fn shutdown(&self) {}
+        async fn get_balance(&self, _: Address, _: BlockId) -> Result<U256> {
+            unimplemented!()
+        }
+        async fn get_nonce(&self, _: Address, _: BlockId) -> Result<u64> {
+            unimplemented!()
+        }
+        async fn get_code(&self, _: Address, _: BlockId) -> Result<Bytes> {
+            unimplemented!()
+        }
+        async fn get_storage_at(&self, _: Address, _: U256, _: BlockId) -> Result<B256> {
+            unimplemented!()
+        }
+        async fn get_proof(
+            &self,
+            _: Address,
+            _: &[B256],
+            _: BlockId,
+        ) -> Result<EIP1186AccountProofResponse> {
+            unimplemented!()
+        }
+        async fn get_gas_price(&self) -> Result<U256> {
+            unimplemented!()
+        }
+        async fn get_priority_fee(&self) -> Result<U256> {
+            unimplemented!()
+        }
+        async fn get_blob_base_fee(&self) -> Result<U256> {
+            unimplemented!()
+        }
+        async fn get_block_number(&self) -> Result<U256> {
+            unimplemented!()
+        }
+        async fn get_block_transaction_count(&self, _: BlockId) -> Result<Option<u64>> {
+            unimplemented!()
+        }
+        async fn get_block(
+            &self,
+            _: BlockId,
+            _: bool,
+        ) -> Result<Option<<Ethereum as alloy::network::Network>::BlockResponse>> {
+            unimplemented!()
+        }
+        async fn send_raw_transaction(&self, _: &[u8]) -> Result<B256> {
+            unimplemented!()
+        }
+        async fn get_transaction(
+            &self,
+            _: B256,
+        ) -> Result<Option<<Ethereum as alloy::network::Network>::TransactionResponse>> {
+            unimplemented!()
+        }
+        async fn get_transaction_by_block_and_index(
+            &self,
+            _: BlockId,
+            _: u64,
+        ) -> Result<Option<<Ethereum as alloy::network::Network>::TransactionResponse>> {
+            unimplemented!()
+        }
+        async fn get_transaction_receipt(
+            &self,
+            _: B256,
+        ) -> Result<Option<<Ethereum as alloy::network::Network>::ReceiptResponse>> {
+            unimplemented!()
+        }
+        async fn get_block_receipts(
+            &self,
+            _: BlockId,
+        ) -> Result<Option<Vec<<Ethereum as alloy::network::Network>::ReceiptResponse>>> {
+            unimplemented!()
+        }
+        async fn estimate_gas(
+            &self,
+            _: &TransactionRequest,
+            _: Option<BlockId>,
+            _: Option<StateOverride>,
+        ) -> Result<u64> {
+            unimplemented!()
+        }
+        async fn get_logs(&self, _: &Filter) -> Result<Vec<Log>> {
+            unimplemented!()
+        }
+        async fn subscribe(&self, _: SubscriptionType) -> Result<SubEventRx<Ethereum>> {
+            unimplemented!()
+        }
+        async fn get_filter_logs(&self, _: U256) -> Result<Vec<Log>> {
+            unimplemented!()
+        }
+        async fn uninstall_filter(&self, _: U256) -> Result<bool> {
+            unimplemented!()
+        }
+        async fn new_filter(&self, _: &Filter) -> Result<U256> {
+            unimplemented!()
+        }
+        async fn new_block_filter(&self) -> Result<U256> {
+            unimplemented!()
+        }
+        async fn get_client_version(&self) -> String {
+            unimplemented!()
+        }
+        async fn get_chain_id(&self) -> u64 {
+            unimplemented!()
+        }
+        async fn get_coinbase(&self) -> Result<Address> {
+            unimplemented!()
+        }
+        async fn syncing(&self) -> Result<SyncStatus> {
+            unimplemented!()
+        }
+        async fn current_checkpoint(&self) -> Result<Option<B256>> {
+            unimplemented!()
+        }
+        fn new_checkpoints_recv(&self) -> Result<tokio::sync::watch::Receiver<Option<B256>>> {
+            unimplemented!()
+        }
+    }
+
+    #[tokio::test]
+    async fn call_and_access_list_default_to_latest_block() {
+        let client = Arc::new(BlockRecorder::default());
+        let module = EthRpcServer::into_rpc(JsonRpc::<Ethereum> {
+            client: client.clone(),
+            phantom: PhantomData,
+        });
+
+        for method in ["eth_call", "eth_createAccessList"] {
+            let mut params = ArrayParams::new();
+            params.insert(TransactionRequest::default()).unwrap();
+            let res = module.call::<_, serde_json::Value>(method, params).await;
+            assert!(res.is_ok(), "{method} without a block: {res:?}");
+        }
+
+        assert_eq!(*client.0.lock().unwrap(), vec![BlockId::latest(); 2]);
     }
 }
