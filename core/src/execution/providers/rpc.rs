@@ -1,5 +1,7 @@
 use helios_common::fork_schedule::ForkSchedule;
 use std::collections::{HashMap, HashSet};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Duration;
 
 use alloy::{
     consensus::BlockHeader,
@@ -11,7 +13,7 @@ use alloy::{
     primitives::{Address, Bytes, B256, U256},
     providers::{Provider, ProviderBuilder, RootProvider},
     rpc::{
-        client::ClientBuilder,
+        client::{ClientBuilder, RpcClient},
         types::{AccessListItem, Filter, FilterBlockOption, Log},
     },
     transports::layers::RetryBackoffLayer,
@@ -60,6 +62,30 @@ impl<N: NetworkSpec> HistoricalBlockProvider<N> for () {
     }
 }
 
+// Per-request limits for the execution RPC, matching the consensus RPC client. Without them, a
+// server that accepts the connection and never replies stalls the request indefinitely.
+#[cfg(not(target_arch = "wasm32"))]
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(not(target_arch = "wasm32"))]
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn rpc_client(rpc_url: Url) -> RpcClient {
+    let builder = ClientBuilder::default().layer(RetryBackoffLayer::new(100, 50, 300));
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let http = alloy::transports::http::reqwest::Client::builder()
+            .timeout(REQUEST_TIMEOUT)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .build()
+            .expect("failed to build execution RPC HTTP client");
+        builder.http_with_client(http, rpc_url)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    builder.http(rpc_url)
+}
+
 pub struct RpcExecutionProvider<N: NetworkSpec, B: BlockProvider<N>, H: HistoricalBlockProvider<N>>
 {
     provider: RootProvider<N>,
@@ -81,11 +107,7 @@ impl<N: NetworkSpec, B: BlockProvider<N>, H: HistoricalBlockProvider<N>>
         block_provider: B,
         fork_schedule: ForkSchedule,
     ) -> RpcExecutionProvider<N, B, ()> {
-        let client = ClientBuilder::default()
-            .layer(RetryBackoffLayer::new(100, 50, 300))
-            .http(rpc_url);
-
-        let provider = ProviderBuilder::<_, _, N>::default().connect_client(client);
+        let provider = ProviderBuilder::<_, _, N>::default().connect_client(rpc_client(rpc_url));
 
         RpcExecutionProvider {
             provider,
@@ -101,11 +123,7 @@ impl<N: NetworkSpec, B: BlockProvider<N>, H: HistoricalBlockProvider<N>>
         historical_provider: H,
         fork_schedule: ForkSchedule,
     ) -> Self {
-        let client = ClientBuilder::default()
-            .layer(RetryBackoffLayer::new(100, 50, 300))
-            .http(rpc_url);
-
-        let provider = ProviderBuilder::<_, _, N>::default().connect_client(client);
+        let provider = ProviderBuilder::<_, _, N>::default().connect_client(rpc_client(rpc_url));
 
         Self {
             provider,
