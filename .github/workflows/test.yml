@@ -46,7 +46,7 @@ jobs:
         run: rustup toolchain install --profile minimal
       - uses: Swatinem/rust-cache@v2
       - name: Install libfont
-        run: sudo apt install libfontconfig libfontconfig1-dev
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig libfontconfig1-dev
       - uses: actions-rs/cargo@v1
         with:
           command: test
