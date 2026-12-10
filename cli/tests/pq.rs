@@ -366,3 +366,71 @@ fn pq_tls_flag_is_validated() {
     assert!(!res.status.success());
     assert!(String::from_utf8_lossy(&res.stderr).contains("unknown PQ TLS policy"));
 }
+
+#[test]
+fn slh_dsa_and_ml_dsa_signers_can_share_a_threshold() {
+    let dir = tempfile::tempdir().unwrap();
+    let ml = keygen(dir.path(), "ml");
+    let slh = dir.path().join("slh");
+    let res = Command::new(HELIOS)
+        .args(["pq", "keygen", "--alg", "slhdsa-sha2-128s", "--out"])
+        .arg(&slh)
+        .output()
+        .unwrap();
+    assert!(
+        res.status.success(),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+    assert!(fs::read_to_string(pub_of(&slh))
+        .unwrap()
+        .starts_with("slhdsa-sha2-128s:"));
+
+    let file = dir.path().join("cp.json");
+    let res = Command::new(HELIOS)
+        .args([
+            "pq",
+            "sign-checkpoint",
+            "--network",
+            "mainnet",
+            "--checkpoint",
+            ROOT,
+        ])
+        .arg("--key")
+        .arg(&ml)
+        .arg("--key")
+        .arg(&slh)
+        .arg("--out")
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        res.status.success(),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    let res = Command::new(HELIOS)
+        .args([
+            "pq",
+            "verify-checkpoint",
+            "--network",
+            "mainnet",
+            "--threshold",
+            "2",
+            "--file",
+        ])
+        .arg(&file)
+        .arg("--trusted")
+        .arg(pub_of(&ml))
+        .arg("--trusted")
+        .arg(pub_of(&slh))
+        .output()
+        .unwrap();
+    assert!(
+        res.status.success(),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+    assert!(String::from_utf8_lossy(&res.stderr).contains("slhdsa-sha2-128s key"));
+}

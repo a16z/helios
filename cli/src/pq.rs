@@ -23,14 +23,15 @@ pub struct PqArgs {
 
 #[derive(Subcommand)]
 enum PqCommand {
-    /// Generate an ML-DSA key pair.
+    /// Generate a post-quantum signing key pair (ML-DSA or SLH-DSA).
     ///
     /// Writes the secret key to <OUT> (mode 0600 on Unix) and the public key to <OUT>.pub.
     Keygen {
         /// Where to write the secret key.
         #[arg(long)]
         out: PathBuf,
-        /// ML-DSA parameter set: mldsa44, mldsa65 or mldsa87.
+        /// Parameter set: mldsa44, mldsa65, mldsa87, or slhdsa-sha2-128s (hash-based; much
+        /// larger signatures and slower signing, but the most conservative assumption).
         #[arg(long, default_value = "mldsa65")]
         alg: Algorithm,
         /// Overwrite existing files.
