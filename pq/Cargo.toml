@@ -13,3 +13,19 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+
+# Optional TLS helpers. Kept behind a feature so the signing code stays free of a TLS stack.
+rustls = { version = "0.23.29", default-features = false, features = ["aws_lc_rs", "std", "tls12"], optional = true }
+tokio-rustls = { version = "0.26.2", default-features = false, features = ["aws_lc_rs"], optional = true }
+tokio = { workspace = true, features = ["net"], optional = true }
+webpki-roots = { version = "1.0.2", optional = true }
+url = { version = "2.5.0", optional = true }
+
+[features]
+tls = ["dep:rustls", "dep:tokio-rustls", "dep:tokio", "dep:webpki-roots", "dep:url"]
+
+[dev-dependencies]
+rcgen = "0.13"
+tokio = { workspace = true, features = ["net", "macros", "rt-multi-thread", "io-util"] }
+rustls = { version = "0.23.29", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tokio-rustls = { version = "0.26.2", default-features = false, features = ["aws_lc_rs"] }

@@ -10,3 +10,6 @@ pub use mldsa::{Algorithm, PqError, PublicKey, SecretKey};
 
 pub mod checkpoint;
 pub use checkpoint::{CheckpointError, CheckpointPolicy, CheckpointStatement, SignedCheckpoint};
+
+#[cfg(feature = "tls")]
+pub mod tls;
