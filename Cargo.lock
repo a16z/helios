@@ -4025,6 +4025,8 @@ dependencies = [
  "async-trait",
  "eyre",
  "hex",
+ "reqwest 0.12.22",
+ "reqwest 0.13.4",
  "revm 43.0.3",
  "serde",
  "serde_json",
