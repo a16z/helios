@@ -78,6 +78,27 @@ This can be run like so: `helios --load-external-fallback` (or `helios -l` with 
 
 `--help` or `-h` prints the help message.
 
+### Experimental post-quantum options <a id="post-quantum"></a>
+
+These options are experimental. Ethereum itself is not post-quantum: sync committee signatures are BLS12-381 and accounts are secp256k1, and nothing here changes that. The options cover the parts Helios controls, namely where it starts syncing from and how it talks to RPCs. See [docs/post-quantum.md](./docs/post-quantum.md) for the reasoning.
+
+`--signed-checkpoint <FILE or URL>` with one or more `--checkpoint-signer <KEY>` makes Helios start only from a checkpoint signed with ML-DSA or SLH-DSA by a key you trust. `--checkpoint-signer-threshold` requires k of the signers. `--signed-checkpoint-max-age` (14 days by default) rejects stale statements.
+
+`--pq-tls prefer|require` sends all RPC traffic through rustls with the hybrid X25519MLKEM768 key exchange. `require` refuses servers that don't support it. Certificates are checked against the Mozilla root store.
+
+`--config-signer <KEY>` refuses to start unless `~/.helios/helios.toml` has a valid detached signature in `helios.toml.sig`. The file is read once, so the bytes that were verified are the bytes that get parsed.
+
+Key and file tools live under `helios pq`:
+
+```bash
+helios pq keygen --out ~/.helios/signer               # ML-DSA-65; --alg slhdsa-sha2-128s for SLH-DSA
+helios pq sign-checkpoint --key ~/.helios/signer --network mainnet --checkpoint 0x... --out cp.json
+helios pq cosign-checkpoint --file cp.json --key other-signer
+helios pq verify-checkpoint --file cp.json --network mainnet --trusted ~/.helios/signer.pub --threshold 1
+helios pq sign-file --file ~/.helios/helios.toml --key ~/.helios/signer
+helios pq tls-check --network mainnet                 # which key exchange your RPCs negotiate
+```
+
 ### Configuration Files <a id="configuration-files"></a>
 
 All configuration options can be set on a per-network level in `~/.helios/helios.toml`. Here is an example config file:

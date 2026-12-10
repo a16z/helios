@@ -78,3 +78,24 @@ All configuration options below are available on a per-network level, where netw
 
 - `load_external_fallback` - If no checkpoint is provided, or the checkpoint is too old, Helios will attempt to dynamically fetch a checkpoint from a maintained list of checkpoint sync apis. NOTE: This is an insecure feature and not recommended for production use. Checkpoint manipulation is possible.
 
+#### Experimental post-quantum options
+
+These go in the same per-network section. Command line flags of the same name override them. See [docs/post-quantum.md](./docs/post-quantum.md).
+
+- `signed_checkpoint` - Path or http(s) URL of a signed checkpoint file made with `helios pq sign-checkpoint`. If set, Helios verifies it before starting and uses its checkpoint. It is an error to set this without `checkpoint_signers`.
+
+- `checkpoint_signers` - List of trusted public keys, each inline (`mldsa65:<hex>`) or a path to a `.pub` file from `helios pq keygen`.
+
+- `checkpoint_signer_threshold` - How many distinct trusted keys must have signed. Defaults to 1.
+
+- `signed_checkpoint_max_age` - Reject signed statements older than this many seconds. Defaults to 1209600 (14 days).
+
+```toml
+[mainnet]
+signed_checkpoint = "https://example.org/helios/mainnet-checkpoint.json"
+checkpoint_signers = ["/home/me/.helios/ops.pub", "/home/me/.helios/backup.pub"]
+checkpoint_signer_threshold = 2
+```
+
+There is deliberately no config file setting for `--config-signer`, because a file can't vouch for itself, or for `--pq-tls`, which is a flag or the `HELIOS_PQ_TLS` environment variable.
+
