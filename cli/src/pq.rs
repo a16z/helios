@@ -66,6 +66,18 @@ enum PqCommand {
         /// Repeat for several keys.
         #[arg(long = "trusted", required = true)]
         trusted: Vec<String>,
+        /// How many distinct trusted keys must have signed.
+        #[arg(long, default_value_t = 1)]
+        threshold: usize,
+    },
+    /// Add a signature to an existing signed checkpoint file, in place.
+    CosignCheckpoint {
+        /// Signed checkpoint file to update.
+        #[arg(long)]
+        file: PathBuf,
+        /// Secret key file to sign with.
+        #[arg(long)]
+        key: PathBuf,
     },
 }
 
@@ -83,7 +95,9 @@ pub fn run(args: PqArgs) -> Result<()> {
             file,
             network,
             trusted,
-        } => verify_checkpoint(&file, &network, &trusted),
+            threshold,
+        } => verify_checkpoint(&file, &network, &trusted, threshold),
+        PqCommand::CosignCheckpoint { file, key } => cosign_checkpoint(&file, &key),
     }
 }
 
@@ -137,15 +151,38 @@ fn sign_checkpoint(
     Ok(())
 }
 
-fn verify_checkpoint(file: &Path, network: &str, trusted: &[String]) -> Result<()> {
+fn read_signed(file: &Path) -> Result<SignedCheckpoint> {
     let text = fs::read_to_string(file).wrap_err_with(|| format!("reading {}", file.display()))?;
-    let signed = SignedCheckpoint::from_json(&text)
-        .wrap_err_with(|| format!("parsing {}", file.display()))?;
+    SignedCheckpoint::from_json(&text).wrap_err_with(|| format!("parsing {}", file.display()))
+}
+
+fn cosign_checkpoint(file: &Path, key: &Path) -> Result<()> {
+    let mut signed = read_signed(file)?;
+    let sk = read_secret(key)?;
+    signed.add_signature(&sk)?;
+    fs::write(file, format!("{}\n", signed.to_json()))
+        .wrap_err_with(|| format!("writing {}", file.display()))?;
+    eprintln!(
+        "added {} signature from key {} ({} total)",
+        sk.algorithm(),
+        sk.public_key().key_id(),
+        signed.signatures.len()
+    );
+    Ok(())
+}
+
+fn verify_checkpoint(
+    file: &Path,
+    network: &str,
+    trusted: &[String],
+    threshold: usize,
+) -> Result<()> {
+    let signed = read_signed(file)?;
     let trusted = trusted
         .iter()
         .map(|t| parse_trusted(t))
         .collect::<Result<Vec<_>>>()?;
-    let checkpoint = signed.verify(network, &trusted)?;
+    let checkpoint = signed.verify_threshold(network, &trusted, threshold)?;
     let signers = signed.valid_signers(&trusted)?;
     println!("{}", B256::from(checkpoint));
     for pk in signers {

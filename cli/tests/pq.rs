@@ -225,3 +225,73 @@ fn verify_checkpoint_rejects_tampered_root() {
         .unwrap();
     assert!(!res.status.success());
 }
+
+#[test]
+fn cosign_then_verify_two_of_three() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b, c) = (
+        keygen(dir.path(), "a"),
+        keygen(dir.path(), "b"),
+        keygen(dir.path(), "c"),
+    );
+    let file = dir.path().join("cp.json");
+    let res = Command::new(HELIOS)
+        .args([
+            "pq",
+            "sign-checkpoint",
+            "--network",
+            "mainnet",
+            "--checkpoint",
+            ROOT,
+            "--key",
+        ])
+        .arg(&a)
+        .arg("--out")
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(res.status.success());
+
+    let verify = || {
+        let mut cmd = Command::new(HELIOS);
+        cmd.args([
+            "pq",
+            "verify-checkpoint",
+            "--network",
+            "mainnet",
+            "--threshold",
+            "2",
+        ])
+        .arg("--file")
+        .arg(&file);
+        for k in [&a, &b, &c] {
+            cmd.arg("--trusted").arg(pub_of(k));
+        }
+        cmd.output().unwrap()
+    };
+
+    let res = verify();
+    assert!(!res.status.success());
+    assert!(String::from_utf8_lossy(&res.stderr).contains("only 1 of the required 2"));
+
+    let res = Command::new(HELIOS)
+        .args(["pq", "cosign-checkpoint", "--file"])
+        .arg(&file)
+        .arg("--key")
+        .arg(&c)
+        .output()
+        .unwrap();
+    assert!(
+        res.status.success(),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    let res = verify();
+    assert!(
+        res.status.success(),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&res.stdout).trim(), ROOT);
+}
