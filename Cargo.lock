@@ -4008,6 +4008,7 @@ dependencies = [
  "helios-opstack",
  "helios-pq",
  "ratatui",
+ "reqwest 0.12.22",
  "serde",
  "tempfile",
  "tokio",

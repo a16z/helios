@@ -47,7 +47,7 @@ async fn main() -> Result<()> {
 
     match cli.command {
         Command::Ethereum(ethereum) => {
-            let client = ethereum.make_client();
+            let client = ethereum.make_client().await;
             if cli.tui {
                 if let Err(e) = tui::run(client).await {
                     error!(target: "helios::tui", "TUI error: {}", e);
@@ -164,10 +164,10 @@ struct EthereumArgs {
     load_external_fallback: bool,
     #[arg(short = 's', long, env)]
     strict_checkpoint_age: bool,
-    /// Experimental: start from a checkpoint in this ML-DSA signed checkpoint file
-    /// (see `helios pq sign-checkpoint`). Requires --checkpoint-signer.
+    /// Experimental: start from the checkpoint in this ML-DSA signed checkpoint file or
+    /// http(s) URL (see `helios pq sign-checkpoint`). Requires --checkpoint-signer.
     #[arg(long, env)]
-    signed_checkpoint: Option<PathBuf>,
+    signed_checkpoint: Option<String>,
     /// Experimental: a public key trusted to sign checkpoints, inline or a path to a .pub
     /// file. Repeat for several keys.
     #[arg(long = "checkpoint-signer")]
@@ -181,10 +181,10 @@ struct EthereumArgs {
 }
 
 impl EthereumArgs {
-    fn make_client(&self) -> EthereumClient {
+    async fn make_client(&self) -> EthereumClient {
         let config_path = home_dir().unwrap().join(".helios/helios.toml");
         let mut cli_config = self.as_cli_config();
-        match self.signed_checkpoint(&config_path) {
+        match self.signed_checkpoint(&config_path).await {
             Ok(Some(checkpoint)) => {
                 info!(target: "helios::runner", %checkpoint, "using ML-DSA signed checkpoint");
                 cli_config.checkpoint = Some(checkpoint);
@@ -210,7 +210,7 @@ impl EthereumArgs {
         }
     }
 
-    fn signed_checkpoint(&self, config_path: &std::path::Path) -> Result<Option<B256>> {
+    async fn signed_checkpoint(&self, config_path: &std::path::Path) -> Result<Option<B256>> {
         let flags = pq::SignedCheckpointSettings {
             signed_checkpoint: self.signed_checkpoint.clone(),
             checkpoint_signers: self.checkpoint_signers.clone(),
@@ -220,6 +220,7 @@ impl EthereumArgs {
         pq::SignedCheckpointSettings::from_toml(config_path, &self.network)?
             .merge(flags)
             .resolve(&self.network, self.checkpoint, pq::unix_now()?)
+            .await
     }
 
     fn as_cli_config(&self) -> CliConfig {

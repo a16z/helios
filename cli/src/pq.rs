@@ -201,8 +201,8 @@ pub(crate) const DEFAULT_SIGNED_CHECKPOINT_MAX_AGE: u64 = 1_209_600;
 /// network's section of helios.toml; flags win.
 #[derive(Debug, Default, Deserialize, PartialEq)]
 pub(crate) struct SignedCheckpointSettings {
-    /// Path to a signed checkpoint file.
-    pub signed_checkpoint: Option<PathBuf>,
+    /// Path or http(s) URL of a signed checkpoint file.
+    pub signed_checkpoint: Option<String>,
     /// Trusted keys, inline or as paths to `.pub` files.
     #[serde(default)]
     pub checkpoint_signers: Vec<String>,
@@ -244,13 +244,13 @@ impl SignedCheckpointSettings {
 
     /// If a signed checkpoint is configured, verifies it and returns the checkpoint to start
     /// from. `explicit` is a checkpoint given with `--checkpoint`; it has to agree.
-    pub(crate) fn resolve(
+    pub(crate) async fn resolve(
         &self,
         network: &str,
         explicit: Option<B256>,
         now: u64,
     ) -> Result<Option<B256>> {
-        let Some(path) = &self.signed_checkpoint else {
+        let Some(source) = &self.signed_checkpoint else {
             if !self.checkpoint_signers.is_empty() {
                 return Err(eyre!(
                     "checkpoint signers are configured but no signed checkpoint file was given"
@@ -276,11 +276,11 @@ impl SignedCheckpointSettings {
                 .signed_checkpoint_max_age
                 .unwrap_or(DEFAULT_SIGNED_CHECKPOINT_MAX_AGE),
         };
-        let signed = read_signed(path)?;
+        let signed = load_signed(source).await?;
         let checkpoint = B256::from(
             policy
                 .check(&signed, now)
-                .wrap_err_with(|| format!("rejecting {}", path.display()))?,
+                .wrap_err_with(|| format!("rejecting signed checkpoint from {source}"))?,
         );
         if let Some(explicit) = explicit {
             if explicit != checkpoint {
@@ -291,6 +291,38 @@ impl SignedCheckpointSettings {
         }
         Ok(Some(checkpoint))
     }
+}
+
+/// Largest signed checkpoint document we will download. A file with a few dozen ML-DSA-87
+/// signatures is well under this.
+const MAX_SIGNED_CHECKPOINT_BYTES: usize = 1 << 20;
+
+/// Loads a signed checkpoint from a file path or an http(s) URL. Plain http is acceptable here:
+/// the document is only trusted if its signatures check out.
+async fn load_signed(source: &str) -> Result<SignedCheckpoint> {
+    if !(source.starts_with("http://") || source.starts_with("https://")) {
+        return read_signed(Path::new(source));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()?;
+    let mut resp = client
+        .get(source)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .wrap_err_with(|| format!("fetching {source}"))?;
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        body.extend_from_slice(&chunk);
+        if body.len() > MAX_SIGNED_CHECKPOINT_BYTES {
+            return Err(eyre!(
+                "{source} is larger than {MAX_SIGNED_CHECKPOINT_BYTES} bytes"
+            ));
+        }
+    }
+    let text = String::from_utf8(body).wrap_err_with(|| format!("{source} is not UTF-8"))?;
+    SignedCheckpoint::from_json(&text).wrap_err_with(|| format!("parsing {source}"))
 }
 
 pub(crate) fn unix_now() -> Result<u64> {
@@ -380,36 +412,45 @@ mod tests {
 
     fn settings(f: &Fixture) -> SignedCheckpointSettings {
         SignedCheckpointSettings {
-            signed_checkpoint: Some(f.file.clone()),
+            signed_checkpoint: Some(f.file.display().to_string()),
             checkpoint_signers: f.signers.clone(),
             ..Default::default()
         }
     }
 
-    #[test]
-    fn nothing_configured_means_no_override() {
+    #[tokio::test]
+    async fn nothing_configured_means_no_override() {
         let s = SignedCheckpointSettings::default();
-        assert_eq!(s.resolve("mainnet", None, NOW).unwrap(), None);
+        assert_eq!(s.resolve("mainnet", None, NOW).await.unwrap(), None);
     }
 
-    #[test]
-    fn valid_signed_checkpoint_is_used() {
+    #[tokio::test]
+    async fn valid_signed_checkpoint_is_used() {
         let f = fixture("mainnet", NOW - 60);
         let s = settings(&f);
-        assert_eq!(s.resolve("mainnet", None, NOW).unwrap(), Some(f.root));
+        assert_eq!(s.resolve("mainnet", None, NOW).await.unwrap(), Some(f.root));
         assert_eq!(
-            s.resolve("mainnet", Some(f.root), NOW).unwrap(),
+            s.resolve("mainnet", Some(f.root), NOW).await.unwrap(),
             Some(f.root)
         );
+    }
+
+    fn err(s: &SignedCheckpointSettings, explicit: Option<B256>) -> String {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        format!(
+            "{:#}",
+            rt.block_on(s.resolve("mainnet", explicit, NOW))
+                .unwrap_err()
+        )
     }
 
     #[test]
     fn rejections() {
         let f = fixture("mainnet", NOW - 60);
         let s = settings(&f);
-        let err = |s: &SignedCheckpointSettings, explicit| {
-            format!("{:#}", s.resolve("mainnet", explicit, NOW).unwrap_err())
-        };
 
         assert!(err(&s, Some(B256::ZERO)).contains("disagrees"));
 
@@ -447,7 +488,10 @@ mod tests {
         )
         .unwrap();
         let from_file = SignedCheckpointSettings::from_toml(&toml, "mainnet").unwrap();
-        assert_eq!(from_file.signed_checkpoint.as_ref(), Some(&f.file));
+        assert_eq!(
+            from_file.signed_checkpoint,
+            Some(f.file.display().to_string())
+        );
         assert_eq!(from_file.checkpoint_signers, vec![f.signers[0].clone()]);
 
         let merged = from_file.merge(SignedCheckpointSettings {
@@ -460,5 +504,57 @@ mod tests {
         let missing =
             SignedCheckpointSettings::from_toml(&f.dir.path().join("nope.toml"), "mainnet");
         assert_eq!(missing.unwrap(), SignedCheckpointSettings::default());
+    }
+
+    /// Serves `body` once on a local port and returns the URL.
+    fn serve_once(status: &str, body: String) -> String {
+        use std::io::{BufRead, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let status = status.to_owned();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 2 {
+                line.clear();
+            }
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        format!("http://{addr}/checkpoint.json")
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fetches_signed_checkpoint_over_http() {
+        let f = fixture("mainnet", NOW);
+        let mut s = settings(&f);
+        s.signed_checkpoint = Some(serve_once("200 OK", fs::read_to_string(&f.file).unwrap()));
+        assert_eq!(s.resolve("mainnet", None, NOW).await.unwrap(), Some(f.root));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn tampered_download_is_rejected() {
+        let f = fixture("mainnet", NOW);
+        let body = fs::read_to_string(&f.file)
+            .unwrap()
+            .replace(&"ab".repeat(32), &"cd".repeat(32));
+        let mut s = settings(&f);
+        s.signed_checkpoint = Some(serve_once("200 OK", body));
+        let err = format!("{:#}", s.resolve("mainnet", None, NOW).await.unwrap_err());
+        assert!(err.contains("no valid signature"), "{err}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn http_errors_are_reported() {
+        let f = fixture("mainnet", NOW);
+        let mut s = settings(&f);
+        s.signed_checkpoint = Some(serve_once("404 Not Found", String::new()));
+        let err = format!("{:#}", s.resolve("mainnet", None, NOW).await.unwrap_err());
+        assert!(err.contains("404"), "{err}");
     }
 }
