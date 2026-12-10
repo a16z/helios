@@ -4178,6 +4178,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "ml-dsa",
+ "serde_json",
  "sha2 0.9.9",
  "thiserror 1.0.69",
 ]
