@@ -20,9 +20,10 @@ tokio-rustls = { version = "0.26.2", default-features = false, features = ["aws_
 tokio = { workspace = true, features = ["net"], optional = true }
 webpki-roots = { version = "1.0.2", optional = true }
 url = { version = "2.5.0", optional = true }
+reqwest = { workspace = true, features = ["rustls-tls-manual-roots-no-provider"], optional = true }
 
 [features]
-tls = ["dep:rustls", "dep:tokio-rustls", "dep:tokio", "dep:webpki-roots", "dep:url"]
+tls = ["dep:rustls", "dep:tokio-rustls", "dep:tokio", "dep:webpki-roots", "dep:url", "dep:reqwest"]
 
 [dev-dependencies]
 rcgen = "0.13"

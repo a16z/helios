@@ -91,6 +91,21 @@ pub fn client_config(policy: PqTlsPolicy, roots: RootCertStore) -> Result<Client
     )
 }
 
+/// A `reqwest` client builder that uses rustls with the key exchange groups for `policy`,
+/// instead of the platform TLS library.
+///
+/// On Linux, Helios' default (native-tls with the vendored OpenSSL 3.5) already offers
+/// X25519MLKEM768, but macOS and Windows use the system TLS stacks, which may not. Going through
+/// rustls gives the same behaviour everywhere and makes `Require` possible.
+pub fn reqwest_client_builder(
+    policy: PqTlsPolicy,
+    roots: RootCertStore,
+) -> Result<reqwest::ClientBuilder, TlsError> {
+    let mut config = client_config(policy, roots)?;
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(reqwest::Client::builder().use_preconfigured_tls(config))
+}
+
 /// What a handshake ended up using.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandshakeInfo {

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use helios_pq::tls::{probe, PqTlsPolicy};
+use helios_pq::tls::{probe, reqwest_client_builder, PqTlsPolicy};
 use rustls::{
     crypto::{aws_lc_rs, CryptoProvider, SupportedKxGroup},
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
@@ -109,4 +109,25 @@ async fn rejects_non_https_urls() {
     .await
     .unwrap_err();
     assert!(err.to_string().contains("expected https"));
+}
+
+async fn get(url: &str, policy: PqTlsPolicy, roots: RootCertStore) -> reqwest::Result<String> {
+    let client = reqwest_client_builder(policy, roots).unwrap().build()?;
+    client.get(url).send().await?.text().await
+}
+
+#[tokio::test]
+async fn reqwest_client_talks_to_a_hybrid_server_under_require() {
+    let (url, roots) = server(vec![aws_lc_rs::kx_group::X25519MLKEM768]).await;
+    assert_eq!(get(&url, PqTlsPolicy::Require, roots).await.unwrap(), "ok");
+}
+
+#[tokio::test]
+async fn reqwest_client_policy_decides_about_classical_servers() {
+    let (url, roots) = server(vec![aws_lc_rs::kx_group::X25519]).await;
+    assert_eq!(
+        get(&url, PqTlsPolicy::Prefer, roots.clone()).await.unwrap(),
+        "ok"
+    );
+    assert!(get(&url, PqTlsPolicy::Require, roots).await.is_err());
 }
