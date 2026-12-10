@@ -10,7 +10,9 @@ pub mod slhdsa;
 pub use mldsa::{Algorithm, PqError, PublicKey, SecretKey};
 
 pub mod checkpoint;
+pub mod detached;
 pub use checkpoint::{CheckpointError, CheckpointPolicy, CheckpointStatement, SignedCheckpoint};
+pub use detached::{DetachedError, DetachedSignature};
 
 #[cfg(feature = "tls")]
 pub mod tls;
