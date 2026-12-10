@@ -80,9 +80,14 @@ enum PqCommand {
     /// Only the TLS handshake is performed; nothing is sent over HTTP. Exits non-zero if any
     /// endpoint fails the handshake, or with --require if any uses a classical key exchange.
     TlsCheck {
-        /// One or more https URLs, e.g. your consensus and execution RPCs.
-        #[arg(required = true)]
+        /// https URLs to check, e.g. your consensus and execution RPCs.
+        #[arg(required_unless_present = "network")]
         urls: Vec<String>,
+        /// Also check the RPC endpoints configured for this network: the consensus, execution
+        /// and fallback URLs from ~/.helios/helios.toml, or Helios' built-in default consensus
+        /// RPC if the file doesn't set one.
+        #[arg(long)]
+        network: Option<String>,
         /// Fail unless every endpoint negotiates X25519MLKEM768.
         #[arg(long)]
         require: bool,
@@ -149,15 +154,73 @@ fn run(args: PqArgs) -> Result<()> {
 /// Entry point for subcommands that need the async runtime.
 pub async fn run_async(args: PqArgs) -> Result<()> {
     match args.command {
-        PqCommand::TlsCheck { urls, require } => tls_check(&urls, require).await,
+        PqCommand::TlsCheck {
+            mut urls,
+            network,
+            require,
+        } => {
+            if let Some(network) = network {
+                let config = dirs::home_dir()
+                    .ok_or_else(|| eyre!("no home directory"))?
+                    .join(".helios/helios.toml");
+                urls.extend(configured_rpcs(&config, &network)?);
+            }
+            tls_check(&urls, require).await
+        }
         _ => run(args),
     }
+}
+
+/// RPC URLs configured for `network`, in the order consensus, execution, fallback.
+fn configured_rpcs(config: &Path, network: &str) -> Result<Vec<String>> {
+    use figment::{
+        providers::{Format, Toml},
+        Figment,
+    };
+    #[derive(Deserialize, Default)]
+    struct Rpcs {
+        consensus_rpc: Option<String>,
+        execution_rpc: Option<String>,
+        fallback: Option<String>,
+    }
+    let rpcs: Rpcs = Figment::new()
+        .merge(Toml::file(config).nested())
+        .select(network)
+        .extract()
+        .wrap_err_with(|| format!("reading {}", config.display()))?;
+    let default_consensus = || {
+        network
+            .parse::<helios_ethereum::config::networks::Network>()
+            .ok()
+            .and_then(|n| n.to_base_config().consensus_rpc)
+            .map(|u| u.to_string())
+    };
+    let urls: Vec<String> = [
+        rpcs.consensus_rpc.or_else(default_consensus),
+        rpcs.execution_rpc,
+        rpcs.fallback,
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if urls.is_empty() {
+        return Err(eyre!("no RPC URLs configured for `{network}`"));
+    }
+    Ok(urls)
 }
 
 async fn tls_check(urls: &[String], require: bool) -> Result<()> {
     use helios_pq::tls::{probe, webpki_roots, PqTlsPolicy};
     let mut failed = 0;
     for url in urls {
+        if url.starts_with("http://") {
+            // Common for a local node. There is no TLS to check, so it only fails --require.
+            println!("{url}: plain http, no TLS");
+            if require {
+                failed += 1;
+            }
+            continue;
+        }
         // Probe offering both kinds of group, so a classical server still gets reported.
         match probe(url, PqTlsPolicy::Prefer, webpki_roots()).await {
             Ok(info) => {
@@ -840,5 +903,30 @@ mod tests {
         assert!(
             format!("{:#}", load_config(&toml, &trusted).unwrap_err()).contains("does not match")
         );
+    }
+
+    #[test]
+    fn configured_rpcs_reads_toml_and_falls_back_to_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let toml = dir.path().join("helios.toml");
+        fs::write(
+            &toml,
+            "[mainnet]\nexecution_rpc = \"https://exec.example\"\n\n[sepolia]\nconsensus_rpc = \"https://cons.example\"\nfallback = \"https://fb.example\"\n",
+        )
+        .unwrap();
+
+        let mainnet = configured_rpcs(&toml, "mainnet").unwrap();
+        assert_eq!(mainnet.len(), 2);
+        assert!(
+            mainnet[0].starts_with("https://"),
+            "built-in default: {mainnet:?}"
+        );
+        assert_eq!(mainnet[1], "https://exec.example");
+
+        assert_eq!(
+            configured_rpcs(&toml, "sepolia").unwrap(),
+            ["https://cons.example", "https://fb.example"]
+        );
+        assert!(configured_rpcs(&toml, "holesky").is_err());
     }
 }

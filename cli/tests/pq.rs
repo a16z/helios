@@ -343,14 +343,44 @@ fn ethereum_refuses_to_start_from_an_untrusted_signed_checkpoint() {
 }
 
 #[test]
-fn tls_check_fails_for_non_https_urls() {
+fn tls_check_reports_plain_http_and_fails_it_only_under_require() {
     let res = Command::new(HELIOS)
         .args(["pq", "tls-check", "http://127.0.0.1:9/"])
         .output()
         .unwrap();
-    assert!(!res.status.success());
+    assert!(res.status.success());
     let out = String::from_utf8_lossy(&res.stdout);
-    assert!(out.contains("expected https"), "{out}");
+    assert!(out.contains("plain http, no TLS"), "{out}");
+
+    let res = Command::new(HELIOS)
+        .args(["pq", "tls-check", "--require", "http://127.0.0.1:9/"])
+        .output()
+        .unwrap();
+    assert!(!res.status.success());
+}
+
+#[test]
+fn tls_check_network_uses_helios_toml() {
+    let home = tempfile::tempdir().unwrap();
+    fs::create_dir_all(home.path().join(".helios")).unwrap();
+    fs::write(
+        home.path().join(".helios/helios.toml"),
+        "[mainnet]\nconsensus_rpc = \"http://127.0.0.1:9\"\nexecution_rpc = \"http://127.0.0.1:10\"\n",
+    )
+    .unwrap();
+    let res = Command::new(HELIOS)
+        .env("HOME", home.path())
+        .args(["pq", "tls-check", "--network", "mainnet"])
+        .output()
+        .unwrap();
+    assert!(
+        res.status.success(),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+    let out = String::from_utf8_lossy(&res.stdout);
+    assert!(out.contains("http://127.0.0.1:9: plain http"), "{out}");
+    assert!(out.contains("http://127.0.0.1:10: plain http"), "{out}");
 }
 
 #[test]
