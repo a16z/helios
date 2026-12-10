@@ -16,6 +16,7 @@ alloy.workspace = true
 figment = { version = "0.10.7", features = ["toml", "env"] }
 serde.workspace = true
 reqwest.workspace = true
+rustls = { version = "0.23.29", default-features = false, features = ["aws_lc_rs", "std"] }
 
 clap = { version = "4.5.4", features = ["derive", "env"] }
 tracing-subscriber = { version = "0.3.17", features = ["env-filter"] }
@@ -37,3 +38,5 @@ helios-pq = { path = "../pq", features = ["tls"] }
 
 [dev-dependencies]
 tempfile = "3.4.0"
+rcgen = "0.13"
+tokio-rustls = { version = "0.26.2", default-features = false, features = ["aws_lc_rs"] }

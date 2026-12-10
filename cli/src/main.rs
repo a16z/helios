@@ -178,10 +178,22 @@ struct EthereumArgs {
     /// Experimental: maximum age in seconds of a signed checkpoint statement.
     #[arg(long)]
     signed_checkpoint_max_age: Option<u64>,
+    /// Experimental: use rustls for all RPC traffic with hybrid post-quantum key exchange
+    /// (X25519MLKEM768). `prefer` falls back to classical key exchange, `require` refuses
+    /// servers that don't support it. Certificates are checked against the Mozilla root store.
+    #[arg(long, env = "HELIOS_PQ_TLS")]
+    pq_tls: Option<helios_pq::tls::PqTlsPolicy>,
 }
 
 impl EthereumArgs {
     async fn make_client(&self) -> EthereumClient {
+        if let Some(policy) = self.pq_tls {
+            if let Err(err) = pq::install_pq_tls(policy, helios_pq::tls::webpki_roots()) {
+                error!(target: "helios::runner", "{err:#}");
+                exit(1);
+            }
+            info!(target: "helios::runner", %policy, "using rustls with post-quantum key exchange");
+        }
         let config_path = home_dir().unwrap().join(".helios/helios.toml");
         let mut cli_config = self.as_cli_config();
         match self.signed_checkpoint(&config_path).await {

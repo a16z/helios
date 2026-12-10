@@ -373,6 +373,25 @@ async fn load_signed(source: &str) -> Result<SignedCheckpoint> {
     SignedCheckpoint::from_json(&text).wrap_err_with(|| format!("parsing {source}"))
 }
 
+/// Makes every HTTP client Helios builds from now on use rustls with `policy`, trusting
+/// `roots`. Must be called before the client is built.
+pub(crate) fn install_pq_tls(
+    policy: helios_pq::tls::PqTlsPolicy,
+    roots: rustls::RootCertStore,
+) -> Result<()> {
+    use helios_pq::tls::{alloy_reqwest_client_builder, reqwest_client_builder};
+    // Fail now on a bad config rather than inside the hooks.
+    let _ = reqwest_client_builder(policy, roots.clone())?;
+    let alloy_roots = roots.clone();
+    helios_common::http::set_client_builder(move || {
+        reqwest_client_builder(policy, roots.clone()).expect("checked above")
+    })?;
+    helios_common::http::set_alloy_client_builder(move || {
+        alloy_reqwest_client_builder(policy, alloy_roots.clone()).expect("checked above")
+    })?;
+    Ok(())
+}
+
 pub(crate) fn unix_now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
@@ -604,5 +623,95 @@ mod tests {
         s.signed_checkpoint = Some(serve_once("404 Not Found", String::new()));
         let err = format!("{:#}", s.resolve("mainnet", None, NOW).await.unwrap_err());
         assert!(err.contains("404"), "{err}");
+    }
+
+    /// A local TLS server offering only `groups`, with a root store that trusts it.
+    async fn tls_server(
+        groups: Vec<&'static dyn rustls::crypto::SupportedKxGroup>,
+    ) -> (String, rustls::RootCertStore) {
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let cert_der = CertificateDer::from(cert.cert.der().to_vec());
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.key_pair.serialize_der()));
+        let provider = rustls::crypto::CryptoProvider {
+            kx_groups: groups,
+            ..rustls::crypto::aws_lc_rs::default_provider()
+        };
+        let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der.clone()], key)
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    if let Ok(mut tls) = acceptor.accept(tcp).await {
+                        // Read the request first; answering early confuses HTTP clients.
+                        let mut buf = [0u8; 4096];
+                        let _ = tls.read(&mut buf).await;
+                        let _ = tls
+                            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
+                            .await;
+                        let _ = tls.shutdown().await;
+                    }
+                });
+            }
+        });
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert_der).unwrap();
+        (format!("https://localhost:{port}/"), roots)
+    }
+
+    // The hooks are process-wide, so everything about them lives in this one test.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pq_tls_require_applies_to_both_http_stacks() {
+        use rustls::crypto::aws_lc_rs::kx_group::{X25519, X25519MLKEM768};
+
+        let (pq_url, pq_roots) = tls_server(vec![X25519MLKEM768]).await;
+        let (classic_url, classic_roots) = tls_server(vec![X25519]).await;
+        let mut roots = pq_roots;
+        roots.roots.extend(classic_roots.roots);
+
+        install_pq_tls(helios_pq::tls::PqTlsPolicy::Require, roots).unwrap();
+        assert!(install_pq_tls(
+            helios_pq::tls::PqTlsPolicy::Prefer,
+            rustls::RootCertStore::empty()
+        )
+        .is_err());
+
+        let client = helios_common::http::client_builder().build().unwrap();
+        assert_eq!(
+            client
+                .get(&pq_url)
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            "ok"
+        );
+        assert!(client.get(&classic_url).send().await.is_err());
+
+        let alloy = helios_common::http::alloy_client_builder().build().unwrap();
+        assert_eq!(
+            alloy
+                .get(&pq_url)
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            "ok"
+        );
+        assert!(alloy.get(&classic_url).send().await.is_err());
     }
 }
