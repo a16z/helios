@@ -89,8 +89,50 @@ pub enum CheckpointError {
         "threshold must be between 1 and the number of trusted keys ({trusted}), got {threshold}"
     )]
     InvalidThreshold { threshold: usize, trusted: usize },
+    #[error("signed checkpoint was issued {age}s ago, older than the allowed {max_age}s")]
+    TooOld { age: u64, max_age: u64 },
+    #[error("signed checkpoint is dated {ahead}s in the future")]
+    FromTheFuture { ahead: u64 },
     #[error(transparent)]
     Pq(#[from] PqError),
+}
+
+/// How much clock skew to tolerate for `issued_at` values slightly ahead of local time.
+pub const MAX_CLOCK_SKEW_SECS: u64 = 300;
+
+/// What a client requires of a signed checkpoint before it will start from it.
+#[derive(Clone, Debug)]
+pub struct CheckpointPolicy {
+    /// Network the checkpoint must be for.
+    pub network: String,
+    /// Keys whose signatures count.
+    pub trusted: Vec<PublicKey>,
+    /// Distinct trusted signatures needed.
+    pub threshold: usize,
+    /// Reject statements older than this many seconds. A checkpoint that is too old falls
+    /// outside the weak subjectivity period, so a signature over it should not be trusted
+    /// forever either.
+    pub max_age_secs: u64,
+}
+
+impl CheckpointPolicy {
+    /// Checks signatures, network and age against `now` (Unix seconds). Returns the checkpoint.
+    pub fn check(&self, signed: &SignedCheckpoint, now: u64) -> Result<[u8; 32], CheckpointError> {
+        let checkpoint = signed.verify_threshold(&self.network, &self.trusted, self.threshold)?;
+        let issued_at = signed.statement.issued_at;
+        if issued_at > now {
+            let ahead = issued_at - now;
+            if ahead > MAX_CLOCK_SKEW_SECS {
+                return Err(CheckpointError::FromTheFuture { ahead });
+            }
+        } else if now - issued_at > self.max_age_secs {
+            return Err(CheckpointError::TooOld {
+                age: now - issued_at,
+                max_age: self.max_age_secs,
+            });
+        }
+        Ok(checkpoint)
+    }
 }
 
 impl SignedCheckpoint {
@@ -405,5 +447,48 @@ mod tests {
 
         s.add_signature(&b).unwrap();
         assert_eq!(s.signatures.len(), 2);
+    }
+
+    fn policy(threshold: usize) -> CheckpointPolicy {
+        CheckpointPolicy {
+            network: "mainnet".into(),
+            trusted: vec![key(1).public_key(), key(2).public_key()],
+            threshold,
+            max_age_secs: 1_209_600,
+        }
+    }
+
+    #[test]
+    fn policy_accepts_fresh_checkpoints() {
+        let s = signed(&[&key(1)]);
+        let now = 1_700_000_000 + 3600;
+        assert_eq!(policy(1).check(&s, now).unwrap(), ROOT);
+        assert!(matches!(
+            policy(2).check(&s, now),
+            Err(CheckpointError::NotEnoughSignatures { .. })
+        ));
+    }
+
+    #[test]
+    fn policy_rejects_stale_and_future_checkpoints() {
+        let s = signed(&[&key(1)]);
+        let issued = 1_700_000_000;
+        assert_eq!(
+            policy(1).check(&s, issued + 1_209_601),
+            Err(CheckpointError::TooOld {
+                age: 1_209_601,
+                max_age: 1_209_600
+            })
+        );
+        assert!(policy(1).check(&s, issued + 1_209_600).is_ok());
+
+        // A little skew is fine, a lot is not.
+        assert!(policy(1).check(&s, issued - MAX_CLOCK_SKEW_SECS).is_ok());
+        assert_eq!(
+            policy(1).check(&s, issued - MAX_CLOCK_SKEW_SECS - 1),
+            Err(CheckpointError::FromTheFuture {
+                ahead: MAX_CLOCK_SKEW_SECS + 1
+            })
+        );
     }
 }

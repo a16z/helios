@@ -9,4 +9,4 @@ mod mldsa;
 pub use mldsa::{Algorithm, PqError, PublicKey, SecretKey};
 
 pub mod checkpoint;
-pub use checkpoint::{CheckpointError, CheckpointStatement, SignedCheckpoint};
+pub use checkpoint::{CheckpointError, CheckpointPolicy, CheckpointStatement, SignedCheckpoint};
