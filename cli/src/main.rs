@@ -34,7 +34,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     if let Command::Pq(args) = cli.command {
-        if let Err(err) = pq::run(args) {
+        if let Err(err) = pq::run_async(args).await {
             eprintln!("error: {err:#}");
             exit(1);
         }

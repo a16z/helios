@@ -341,3 +341,14 @@ fn ethereum_refuses_to_start_from_an_untrusted_signed_checkpoint() {
         "{out}"
     );
 }
+
+#[test]
+fn tls_check_fails_for_non_https_urls() {
+    let res = Command::new(HELIOS)
+        .args(["pq", "tls-check", "http://127.0.0.1:9/"])
+        .output()
+        .unwrap();
+    assert!(!res.status.success());
+    let out = String::from_utf8_lossy(&res.stdout);
+    assert!(out.contains("expected https"), "{out}");
+}

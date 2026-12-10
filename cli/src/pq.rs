@@ -73,6 +73,18 @@ enum PqCommand {
         #[arg(long, default_value_t = 1)]
         threshold: usize,
     },
+    /// Check whether HTTPS endpoints negotiate a hybrid post-quantum key exchange.
+    ///
+    /// Only the TLS handshake is performed; nothing is sent over HTTP. Exits non-zero if any
+    /// endpoint fails the handshake, or with --require if any uses a classical key exchange.
+    TlsCheck {
+        /// One or more https URLs, e.g. your consensus and execution RPCs.
+        #[arg(required = true)]
+        urls: Vec<String>,
+        /// Fail unless every endpoint negotiates X25519MLKEM768.
+        #[arg(long)]
+        require: bool,
+    },
     /// Add a signature to an existing signed checkpoint file, in place.
     CosignCheckpoint {
         /// Signed checkpoint file to update.
@@ -84,7 +96,7 @@ enum PqCommand {
     },
 }
 
-pub fn run(args: PqArgs) -> Result<()> {
+fn run(args: PqArgs) -> Result<()> {
     match args.command {
         PqCommand::Keygen { out, alg, force } => keygen(&out, alg, force),
         PqCommand::SignCheckpoint {
@@ -101,7 +113,43 @@ pub fn run(args: PqArgs) -> Result<()> {
             threshold,
         } => verify_checkpoint(&file, &network, &trusted, threshold),
         PqCommand::CosignCheckpoint { file, key } => cosign_checkpoint(&file, &key),
+        PqCommand::TlsCheck { .. } => unreachable!("async, handled by run_async"),
     }
+}
+
+/// Entry point for subcommands that need the async runtime.
+pub async fn run_async(args: PqArgs) -> Result<()> {
+    match args.command {
+        PqCommand::TlsCheck { urls, require } => tls_check(&urls, require).await,
+        _ => run(args),
+    }
+}
+
+async fn tls_check(urls: &[String], require: bool) -> Result<()> {
+    use helios_pq::tls::{probe, webpki_roots, PqTlsPolicy};
+    let mut failed = 0;
+    for url in urls {
+        // Probe offering both kinds of group, so a classical server still gets reported.
+        match probe(url, PqTlsPolicy::Prefer, webpki_roots()).await {
+            Ok(info) => {
+                println!("{url}: {info}");
+                if require && !info.post_quantum {
+                    failed += 1;
+                }
+            }
+            Err(err) => {
+                println!("{url}: handshake failed: {err}");
+                failed += 1;
+            }
+        }
+    }
+    if failed > 0 {
+        return Err(eyre!(
+            "{failed} of {} endpoints failed the check",
+            urls.len()
+        ));
+    }
+    Ok(())
 }
 
 fn keygen(out: &Path, alg: Algorithm, force: bool) -> Result<()> {
