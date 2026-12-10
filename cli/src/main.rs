@@ -187,13 +187,7 @@ struct EthereumArgs {
 
 impl EthereumArgs {
     async fn make_client(&self) -> EthereumClient {
-        if let Some(policy) = self.pq_tls {
-            if let Err(err) = pq::install_pq_tls(policy, helios_pq::tls::webpki_roots()) {
-                error!(target: "helios::runner", "{err:#}");
-                exit(1);
-            }
-            info!(target: "helios::runner", %policy, "using rustls with post-quantum key exchange");
-        }
+        install_pq_tls_or_exit(self.pq_tls);
         let config_path = home_dir().unwrap().join(".helios/helios.toml");
         let mut cli_config = self.as_cli_config();
         match self.signed_checkpoint(&config_path).await {
@@ -279,10 +273,15 @@ struct OpStackArgs {
         help = "Enable fallback for weak subjectivity checkpoint. Use if --ethereum-checkpoint fails."
     )]
     load_external_fallback: bool,
+    /// Experimental: use rustls for all RPC traffic with hybrid post-quantum key exchange
+    /// (X25519MLKEM768). See `helios ethereum --help`.
+    #[arg(long, env = "HELIOS_PQ_TLS")]
+    pq_tls: Option<helios_pq::tls::PqTlsPolicy>,
 }
 
 impl OpStackArgs {
     fn make_client(&self) -> OpStackClient {
+        install_pq_tls_or_exit(self.pq_tls);
         let config_path = home_dir().unwrap().join(".helios/helios.toml");
         let cli_provider = self.as_provider();
         let config = OpStackConfig::from_file(&config_path, &self.network, cli_provider);
@@ -330,6 +329,15 @@ impl OpStackArgs {
 
         Serialized::from(user_dict, &self.network)
     }
+}
+
+fn install_pq_tls_or_exit(policy: Option<helios_pq::tls::PqTlsPolicy>) {
+    let Some(policy) = policy else { return };
+    if let Err(err) = pq::install_pq_tls(policy, helios_pq::tls::webpki_roots()) {
+        error!(target: "helios::runner", "{err:#}");
+        exit(1);
+    }
+    info!(target: "helios::runner", %policy, "using rustls with post-quantum key exchange");
 }
 
 fn true_or_none(b: bool) -> Option<bool> {

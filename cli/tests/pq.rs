@@ -352,3 +352,17 @@ fn tls_check_fails_for_non_https_urls() {
     let out = String::from_utf8_lossy(&res.stdout);
     assert!(out.contains("expected https"), "{out}");
 }
+
+#[test]
+fn pq_tls_flag_is_validated() {
+    for sub in ["ethereum", "opstack"] {
+        let help = Command::new(HELIOS).args([sub, "--help"]).output().unwrap();
+        assert!(String::from_utf8_lossy(&help.stdout).contains("--pq-tls"));
+    }
+    let res = Command::new(HELIOS)
+        .args(["opstack", "--network", "op-mainnet", "--pq-tls", "always"])
+        .output()
+        .unwrap();
+    assert!(!res.status.success());
+    assert!(String::from_utf8_lossy(&res.stderr).contains("unknown PQ TLS policy"));
+}
