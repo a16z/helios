@@ -106,6 +106,17 @@ pub fn reqwest_client_builder(
     Ok(reqwest::Client::builder().use_preconfigured_tls(config))
 }
 
+/// Same as [`reqwest_client_builder`], for the reqwest major that alloy (and so Helios'
+/// execution RPC) uses.
+pub fn alloy_reqwest_client_builder(
+    policy: PqTlsPolicy,
+    roots: RootCertStore,
+) -> Result<reqwest_alloy::ClientBuilder, TlsError> {
+    let mut config = client_config(policy, roots)?;
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(reqwest_alloy::Client::builder().tls_backend_preconfigured(config))
+}
+
 /// What a handshake ended up using.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandshakeInfo {

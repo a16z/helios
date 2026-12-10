@@ -9,7 +9,10 @@ use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
     RootCertStore, ServerConfig,
 };
-use tokio::{io::AsyncWriteExt, net::TcpListener};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
 use tokio_rustls::TlsAcceptor;
 
 /// Starts a server that accepts connections forever, offering only `groups`. Returns its URL and
@@ -41,6 +44,9 @@ async fn server(groups: Vec<&'static dyn SupportedKxGroup>) -> (String, RootCert
             let acceptor = acceptor.clone();
             tokio::spawn(async move {
                 if let Ok(mut tls) = acceptor.accept(tcp).await {
+                    // Read the request first; answering early confuses HTTP clients.
+                    let mut buf = [0u8; 4096];
+                    let _ = tls.read(&mut buf).await;
                     let _ = tls
                         .write_all(
                             b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok",
@@ -130,4 +136,26 @@ async fn reqwest_client_policy_decides_about_classical_servers() {
         "ok"
     );
     assert!(get(&url, PqTlsPolicy::Require, roots).await.is_err());
+}
+
+#[tokio::test]
+async fn alloy_reqwest_client_follows_the_policy_too() {
+    use helios_pq::tls::alloy_reqwest_client_builder;
+    let get = |url: String, policy, roots| async move {
+        let client = alloy_reqwest_client_builder(policy, roots)
+            .unwrap()
+            .build()
+            .unwrap();
+        client.get(url).send().await?.text().await
+    };
+    let (pq_url, pq_roots) = server(vec![aws_lc_rs::kx_group::X25519MLKEM768]).await;
+    assert_eq!(
+        get(pq_url, PqTlsPolicy::Require, pq_roots).await.unwrap(),
+        "ok"
+    );
+
+    let (classic_url, classic_roots) = server(vec![aws_lc_rs::kx_group::X25519]).await;
+    assert!(get(classic_url, PqTlsPolicy::Require, classic_roots)
+        .await
+        .is_err());
 }
