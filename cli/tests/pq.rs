@@ -434,3 +434,82 @@ fn slh_dsa_and_ml_dsa_signers_can_share_a_threshold() {
     );
     assert!(String::from_utf8_lossy(&res.stderr).contains("slhdsa-sha2-128s key"));
 }
+
+#[test]
+fn sign_file_and_verify_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = keygen(dir.path(), "k");
+    let toml = dir.path().join("helios.toml");
+    fs::write(
+        &toml,
+        "[mainnet]\nconsensus_rpc = \"https://example.org\"\n",
+    )
+    .unwrap();
+
+    let run = |args: &[&str]| {
+        Command::new(HELIOS)
+            .args(["pq"])
+            .args(args)
+            .arg("--file")
+            .arg(&toml)
+            .output()
+            .unwrap()
+    };
+    let key_s = key.to_str().unwrap();
+    let pub_s = pub_of(&key).to_str().unwrap().to_owned();
+    assert!(run(&["sign-file", "--key", key_s]).status.success());
+    assert!(dir.path().join("helios.toml.sig").exists());
+    let res = run(&["verify-file", "--trusted", &pub_s]);
+    assert!(
+        res.status.success(),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    fs::write(
+        &toml,
+        "[mainnet]\nconsensus_rpc = \"https://evil.example\"\n",
+    )
+    .unwrap();
+    let res = run(&["verify-file", "--trusted", &pub_s]);
+    assert!(!res.status.success());
+    assert!(String::from_utf8_lossy(&res.stderr).contains("does not match"));
+}
+
+#[test]
+fn config_signer_blocks_startup_on_unsigned_or_mis_signed_config() {
+    let home = tempfile::tempdir().unwrap();
+    let helios_dir = home.path().join(".helios");
+    fs::create_dir_all(&helios_dir).unwrap();
+    let toml = helios_dir.join("helios.toml");
+    fs::write(&toml, "[mainnet]\nconsensus_rpc = \"http://127.0.0.1:9\"\n").unwrap();
+    let trusted = keygen(home.path(), "trusted");
+    let other = keygen(home.path(), "other");
+
+    let start = || {
+        Command::new(HELIOS)
+            .env("HOME", home.path())
+            .args(["ethereum", "--config-signer"])
+            .arg(pub_of(&trusted))
+            .output()
+            .unwrap()
+    };
+
+    // No signature file at all.
+    let res = start();
+    assert_eq!(res.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&res.stdout).contains("helios.toml.sig"));
+
+    // Signed, but by a key that isn't trusted.
+    let res = Command::new(HELIOS)
+        .args(["pq", "sign-file", "--key"])
+        .arg(&other)
+        .arg("--file")
+        .arg(&toml)
+        .output()
+        .unwrap();
+    assert!(res.status.success());
+    let res = start();
+    assert_eq!(res.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&res.stdout).contains("not trusted"));
+}

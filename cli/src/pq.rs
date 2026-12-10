@@ -11,7 +11,8 @@ use alloy::primitives::B256;
 use clap::{Args, Subcommand};
 use eyre::{eyre, Result, WrapErr};
 use helios_pq::{
-    Algorithm, CheckpointPolicy, CheckpointStatement, PublicKey, SecretKey, SignedCheckpoint,
+    Algorithm, CheckpointPolicy, CheckpointStatement, DetachedSignature, PublicKey, SecretKey,
+    SignedCheckpoint,
 };
 use serde::Deserialize;
 
@@ -86,6 +87,22 @@ enum PqCommand {
         #[arg(long)]
         require: bool,
     },
+    /// Write a detached signature for a file (e.g. helios.toml) to <FILE>.sig.
+    SignFile {
+        #[arg(long)]
+        file: PathBuf,
+        /// Secret key file to sign with.
+        #[arg(long)]
+        key: PathBuf,
+    },
+    /// Check <FILE>.sig against trusted keys.
+    VerifyFile {
+        #[arg(long)]
+        file: PathBuf,
+        /// Trusted public key, inline or a path to a `.pub` file. Repeat for several keys.
+        #[arg(long = "trusted", required = true)]
+        trusted: Vec<String>,
+    },
     /// Add a signature to an existing signed checkpoint file, in place.
     CosignCheckpoint {
         /// Signed checkpoint file to update.
@@ -114,6 +131,17 @@ fn run(args: PqArgs) -> Result<()> {
             threshold,
         } => verify_checkpoint(&file, &network, &trusted, threshold),
         PqCommand::CosignCheckpoint { file, key } => cosign_checkpoint(&file, &key),
+        PqCommand::SignFile { file, key } => sign_file(&file, &key),
+        PqCommand::VerifyFile { file, trusted } => {
+            let pk = verify_file(&file, &trusted)?;
+            println!(
+                "{} signed by {} key {}",
+                file.display(),
+                pk.algorithm(),
+                pk.key_id()
+            );
+            Ok(())
+        }
         PqCommand::TlsCheck { .. } => unreachable!("async, handled by run_async"),
     }
 }
@@ -240,6 +268,56 @@ fn verify_checkpoint(
     for pk in signers {
         eprintln!("signed by {} key {}", pk.algorithm(), pk.key_id());
     }
+    Ok(())
+}
+
+/// `<path>.sig`.
+fn sig_path(path: &Path) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(".sig");
+    PathBuf::from(s)
+}
+
+fn sign_file(file: &Path, key: &Path) -> Result<()> {
+    let contents = fs::read(file).wrap_err_with(|| format!("reading {}", file.display()))?;
+    let sig = DetachedSignature::sign(&read_secret(key)?, &contents)?;
+    let out = sig_path(file);
+    fs::write(&out, format!("{}\n", sig.to_json()))
+        .wrap_err_with(|| format!("writing {}", out.display()))?;
+    eprintln!("wrote {}", out.display());
+    Ok(())
+}
+
+/// Checks `<file>.sig` over `file` against `trusted` and returns the signing key.
+pub(crate) fn verify_file(file: &Path, trusted: &[String]) -> Result<PublicKey> {
+    let trusted = trusted
+        .iter()
+        .map(|t| parse_trusted(t))
+        .collect::<Result<Vec<_>>>()?;
+    let contents = fs::read(file).wrap_err_with(|| format!("reading {}", file.display()))?;
+    let sig_file = sig_path(file);
+    let sig = fs::read_to_string(&sig_file)
+        .wrap_err_with(|| format!("reading {}", sig_file.display()))?;
+    let sig = DetachedSignature::from_json(&sig)
+        .wrap_err_with(|| format!("parsing {}", sig_file.display()))?;
+    let pk = sig
+        .verify(&contents, &trusted)
+        .wrap_err_with(|| format!("{} does not match {}", sig_file.display(), file.display()))?;
+    Ok(pk.clone())
+}
+
+/// For `--config-signer`: with no signers configured this does nothing; otherwise the config
+/// file must exist and carry a valid signature from one of them.
+pub(crate) fn check_config_signature(config: &Path, signers: &[String]) -> Result<()> {
+    if signers.is_empty() {
+        return Ok(());
+    }
+    let pk = verify_file(config, signers)?;
+    tracing::info!(
+        target: "helios::runner",
+        key = %pk.key_id(),
+        "config signature verified"
+    );
     Ok(())
 }
 

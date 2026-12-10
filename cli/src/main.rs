@@ -183,12 +183,17 @@ struct EthereumArgs {
     /// servers that don't support it. Certificates are checked against the Mozilla root store.
     #[arg(long, env = "HELIOS_PQ_TLS")]
     pq_tls: Option<helios_pq::tls::PqTlsPolicy>,
+    /// Experimental: refuse to start unless ~/.helios/helios.toml has a valid signature in
+    /// helios.toml.sig from this key (see `helios pq sign-file`). Repeat for several keys.
+    #[arg(long = "config-signer")]
+    config_signers: Vec<String>,
 }
 
 impl EthereumArgs {
     async fn make_client(&self) -> EthereumClient {
         install_pq_tls_or_exit(self.pq_tls);
         let config_path = home_dir().unwrap().join(".helios/helios.toml");
+        check_config_signature_or_exit(&config_path, &self.config_signers);
         let mut cli_config = self.as_cli_config();
         match self.signed_checkpoint(&config_path).await {
             Ok(Some(checkpoint)) => {
@@ -277,12 +282,17 @@ struct OpStackArgs {
     /// (X25519MLKEM768). See `helios ethereum --help`.
     #[arg(long, env = "HELIOS_PQ_TLS")]
     pq_tls: Option<helios_pq::tls::PqTlsPolicy>,
+    /// Experimental: refuse to start unless ~/.helios/helios.toml has a valid signature in
+    /// helios.toml.sig from this key (see `helios pq sign-file`). Repeat for several keys.
+    #[arg(long = "config-signer")]
+    config_signers: Vec<String>,
 }
 
 impl OpStackArgs {
     fn make_client(&self) -> OpStackClient {
         install_pq_tls_or_exit(self.pq_tls);
         let config_path = home_dir().unwrap().join(".helios/helios.toml");
+        check_config_signature_or_exit(&config_path, &self.config_signers);
         let cli_provider = self.as_provider();
         let config = OpStackConfig::from_file(&config_path, &self.network, cli_provider);
 
@@ -338,6 +348,13 @@ fn install_pq_tls_or_exit(policy: Option<helios_pq::tls::PqTlsPolicy>) {
         exit(1);
     }
     info!(target: "helios::runner", %policy, "using rustls with post-quantum key exchange");
+}
+
+fn check_config_signature_or_exit(config_path: &std::path::Path, signers: &[String]) {
+    if let Err(err) = pq::check_config_signature(config_path, signers) {
+        error!(target: "helios::runner", "{err:#}");
+        exit(1);
+    }
 }
 
 fn true_or_none(b: bool) -> Option<bool> {
