@@ -5,6 +5,7 @@ use ml_dsa::{
     SigningKey, VerifyingKey, B32,
 };
 use sha2::{Digest, Sha256};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// A signature parameter set: ML-DSA from FIPS 204, or SLH-DSA from FIPS 205.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -112,9 +113,12 @@ pub enum PqError {
 /// An ML-DSA secret key, stored as its 32-byte FIPS 204 seed.
 ///
 /// The seed is all that is needed to rebuild the key pair (FIPS 204, Algorithm 6), and it is far
-/// smaller than the expanded key, so it is what gets written to disk.
-#[derive(Clone, PartialEq, Eq)]
+/// smaller than the expanded key, so it is what gets written to disk. The seed is wiped when
+/// the key is dropped, and the crates doing the actual signing are built with their `zeroize`
+/// features so their expanded keys are wiped too.
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct SecretKey {
+    #[zeroize(skip)]
     alg: Algorithm,
     seed: [u8; 32],
 }
@@ -200,9 +204,9 @@ impl SecretKey {
         })
     }
 
-    /// Encodes as `<alg>-secret:<hex seed>`.
-    pub fn to_text(&self) -> String {
-        format!("{}-secret:{}", self.alg, hex::encode(self.seed))
+    /// Encodes as `<alg>-secret:<hex seed>`. The string is wiped on drop.
+    pub fn to_text(&self) -> Zeroizing<String> {
+        Zeroizing::new(format!("{}-secret:{}", self.alg, hex::encode(self.seed)))
     }
 
     /// Parses the output of [`to_text`](Self::to_text). Surrounding whitespace is ignored.
@@ -212,7 +216,9 @@ impl SecretKey {
             .split_once("-secret:")
             .ok_or(PqError::MalformedKey("missing `-secret:`"))?;
         let alg: Algorithm = alg.parse()?;
-        let seed = hex::decode(hex_seed).map_err(|_| PqError::MalformedKey("seed is not hex"))?;
+        let seed = Zeroizing::new(
+            hex::decode(hex_seed).map_err(|_| PqError::MalformedKey("seed is not hex"))?,
+        );
         let seed: [u8; 32] = seed.as_slice().try_into().map_err(|_| PqError::BadLength {
             what: "seed",
             got: seed.len(),
@@ -386,7 +392,7 @@ mod tests {
     fn text_encodings_round_trip() {
         let sk = SecretKey::from_seed(Algorithm::MlDsa87, [3; 32]);
         assert_eq!(
-            SecretKey::from_text(&format!(" {}\n", sk.to_text())).unwrap(),
+            SecretKey::from_text(&format!(" {}\n", sk.to_text().as_str())).unwrap(),
             sk
         );
         let pk = sk.public_key();
@@ -444,6 +450,19 @@ mod tests {
             SecretKey::from_text(&sk.to_text()).unwrap().algorithm(),
             Algorithm::SlhDsaSha2_128s
         );
+    }
+
+    #[test]
+    fn secret_material_is_wiped() {
+        fn wipes_on_drop<T: ZeroizeOnDrop>() {}
+        wipes_on_drop::<SecretKey>();
+        wipes_on_drop::<Zeroizing<String>>();
+
+        let mut sk = SecretKey::from_seed(Algorithm::MlDsa65, [0xab; 32]);
+        sk.zeroize();
+        assert_eq!(sk.seed(), &[0; 32]);
+        // The algorithm is not secret and is left alone.
+        assert_eq!(sk.algorithm(), Algorithm::MlDsa65);
     }
 
     #[test]

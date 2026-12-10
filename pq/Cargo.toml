@@ -6,8 +6,9 @@ description = "Experimental post-quantum signing helpers for Helios"
 publish = false
 
 [dependencies]
-ml-dsa = "0.1.3"
-slh-dsa = { version = "0.2.0", default-features = false, features = ["alloc"] }
+ml-dsa = { version = "0.1.3", features = ["zeroize"] }
+slh-dsa = { version = "0.2.0", default-features = false, features = ["alloc", "zeroize"] }
+zeroize = { version = "1.8", features = ["derive"] }
 getrandom = "0.4"
 hex.workspace = true
 serde.workspace = true

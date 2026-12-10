@@ -15,6 +15,7 @@ use helios_pq::{
     SignedCheckpoint,
 };
 use serde::Deserialize;
+use zeroize::Zeroizing;
 
 #[derive(Args)]
 pub struct PqArgs {
@@ -258,7 +259,7 @@ fn keygen(out: &Path, alg: Algorithm, force: bool) -> Result<()> {
     }
     let sk = SecretKey::generate(alg)?;
     let pk = sk.public_key();
-    write_secret(out, &format!("{}\n", sk.to_text()))?;
+    write_secret(out, &Zeroizing::new(format!("{}\n", sk.to_text().as_str())))?;
     fs::write(&pub_path, format!("{}\n", pk.to_text()))
         .wrap_err_with(|| format!("writing {}", pub_path.display()))?;
     println!("{alg} key {}", pk.key_id());
@@ -555,7 +556,9 @@ pub(crate) fn unix_now() -> Result<u64> {
 
 /// Reads a secret key file.
 fn read_secret(path: &Path) -> Result<SecretKey> {
-    let text = fs::read_to_string(path).wrap_err_with(|| format!("reading {}", path.display()))?;
+    let text = Zeroizing::new(
+        fs::read_to_string(path).wrap_err_with(|| format!("reading {}", path.display()))?,
+    );
     SecretKey::from_text(&text).wrap_err_with(|| format!("parsing {}", path.display()))
 }
 
