@@ -34,3 +34,8 @@ rcgen = "0.13"
 tokio = { workspace = true, features = ["net", "macros", "rt-multi-thread", "io-util"] }
 rustls = { version = "0.23.29", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio-rustls = { version = "0.26.2", default-features = false, features = ["aws_lc_rs"] }
+criterion = { version = "0.5.1", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "pq"
+harness = false

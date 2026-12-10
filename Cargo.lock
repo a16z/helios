@@ -4189,6 +4189,7 @@ dependencies = [
 name = "helios-pq"
 version = "0.12.2"
 dependencies = [
+ "criterion",
  "getrandom 0.4.3",
  "hex",
  "ml-dsa",
