@@ -164,12 +164,37 @@ struct EthereumArgs {
     load_external_fallback: bool,
     #[arg(short = 's', long, env)]
     strict_checkpoint_age: bool,
+    /// Experimental: start from a checkpoint in this ML-DSA signed checkpoint file
+    /// (see `helios pq sign-checkpoint`). Requires --checkpoint-signer.
+    #[arg(long, env)]
+    signed_checkpoint: Option<PathBuf>,
+    /// Experimental: a public key trusted to sign checkpoints, inline or a path to a .pub
+    /// file. Repeat for several keys.
+    #[arg(long = "checkpoint-signer")]
+    checkpoint_signers: Vec<String>,
+    /// Experimental: how many distinct trusted keys must have signed the checkpoint.
+    #[arg(long)]
+    checkpoint_signer_threshold: Option<usize>,
+    /// Experimental: maximum age in seconds of a signed checkpoint statement.
+    #[arg(long)]
+    signed_checkpoint_max_age: Option<u64>,
 }
 
 impl EthereumArgs {
     fn make_client(&self) -> EthereumClient {
         let config_path = home_dir().unwrap().join(".helios/helios.toml");
-        let cli_config = self.as_cli_config();
+        let mut cli_config = self.as_cli_config();
+        match self.signed_checkpoint(&config_path) {
+            Ok(Some(checkpoint)) => {
+                info!(target: "helios::runner", %checkpoint, "using ML-DSA signed checkpoint");
+                cli_config.checkpoint = Some(checkpoint);
+            }
+            Ok(None) => {}
+            Err(err) => {
+                error!(target: "helios::runner", "{err:#}");
+                exit(1);
+            }
+        }
         let config = EthereumConfig::from_file(&config_path, &self.network, &cli_config);
 
         match EthereumClientBuilder::new()
@@ -183,6 +208,18 @@ impl EthereumArgs {
                 exit(1);
             }
         }
+    }
+
+    fn signed_checkpoint(&self, config_path: &std::path::Path) -> Result<Option<B256>> {
+        let flags = pq::SignedCheckpointSettings {
+            signed_checkpoint: self.signed_checkpoint.clone(),
+            checkpoint_signers: self.checkpoint_signers.clone(),
+            checkpoint_signer_threshold: self.checkpoint_signer_threshold,
+            signed_checkpoint_max_age: self.signed_checkpoint_max_age,
+        };
+        pq::SignedCheckpointSettings::from_toml(config_path, &self.network)?
+            .merge(flags)
+            .resolve(&self.network, self.checkpoint, pq::unix_now()?)
     }
 
     fn as_cli_config(&self) -> CliConfig {

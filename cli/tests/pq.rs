@@ -295,3 +295,49 @@ fn cosign_then_verify_two_of_three() {
     );
     assert_eq!(String::from_utf8_lossy(&res.stdout).trim(), ROOT);
 }
+
+#[test]
+fn ethereum_refuses_to_start_from_an_untrusted_signed_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let signer = keygen(dir.path(), "signer");
+    let other = keygen(dir.path(), "other");
+    let file = dir.path().join("cp.json");
+    let res = Command::new(HELIOS)
+        .args([
+            "pq",
+            "sign-checkpoint",
+            "--network",
+            "mainnet",
+            "--checkpoint",
+            ROOT,
+            "--key",
+        ])
+        .arg(&signer)
+        .arg("--out")
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(res.status.success());
+
+    // HOME points at an empty dir so no real helios.toml is read. The client must exit before
+    // touching the network.
+    let res = Command::new(HELIOS)
+        .env("HOME", dir.path())
+        .args([
+            "ethereum",
+            "--consensus-rpc",
+            "http://127.0.0.1:9",
+            "--signed-checkpoint",
+        ])
+        .arg(&file)
+        .arg("--checkpoint-signer")
+        .arg(pub_of(&other))
+        .output()
+        .unwrap();
+    assert_eq!(res.status.code(), Some(1));
+    let out = String::from_utf8_lossy(&res.stdout);
+    assert!(
+        out.contains("no valid signature from a trusted key"),
+        "{out}"
+    );
+}

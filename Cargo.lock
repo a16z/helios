@@ -4008,6 +4008,7 @@ dependencies = [
  "helios-opstack",
  "helios-pq",
  "ratatui",
+ "serde",
  "tempfile",
  "tokio",
  "tracing",
