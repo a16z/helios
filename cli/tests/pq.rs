@@ -77,3 +77,151 @@ fn unknown_algorithm_is_rejected() {
         .unwrap();
     assert!(!res.status.success());
 }
+
+const ROOT: &str = "0x2b7f4ec4cb4d3e8d0f6cbe2c1c6d1fd81c8f9b5e0f4f4a3b1f7f0e6e1d2c3b4a";
+
+fn keygen(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let out = dir.join(name);
+    let res = Command::new(HELIOS)
+        .args(["pq", "keygen", "--alg", "mldsa44", "--out"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(res.status.success());
+    out
+}
+
+fn pub_of(secret: &std::path::Path) -> std::path::PathBuf {
+    let mut s = secret.as_os_str().to_owned();
+    s.push(".pub");
+    s.into()
+}
+
+#[test]
+fn sign_then_verify_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = keygen(dir.path(), "a");
+    let file = dir.path().join("cp.json");
+
+    let res = Command::new(HELIOS)
+        .args(["pq", "sign-checkpoint", "--network", "mainnet"])
+        .args(["--checkpoint", ROOT, "--issued-at", "1700000000", "--key"])
+        .arg(&key)
+        .arg("--out")
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        res.status.success(),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    let signed =
+        helios_pq::SignedCheckpoint::from_json(&fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(signed.statement.issued_at, 1_700_000_000);
+    assert_eq!(signed.signatures.len(), 1);
+
+    // Trusted key given as a path.
+    let res = Command::new(HELIOS)
+        .args(["pq", "verify-checkpoint", "--network", "mainnet", "--file"])
+        .arg(&file)
+        .arg("--trusted")
+        .arg(pub_of(&key))
+        .output()
+        .unwrap();
+    assert!(
+        res.status.success(),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&res.stdout).trim(), ROOT);
+
+    // And inline.
+    let inline = fs::read_to_string(pub_of(&key)).unwrap();
+    let res = Command::new(HELIOS)
+        .args(["pq", "verify-checkpoint", "--network", "mainnet", "--file"])
+        .arg(&file)
+        .args(["--trusted", inline.trim()])
+        .output()
+        .unwrap();
+    assert!(res.status.success());
+}
+
+#[test]
+fn verify_checkpoint_rejects_untrusted_and_wrong_network() {
+    let dir = tempfile::tempdir().unwrap();
+    let signer = keygen(dir.path(), "signer");
+    let other = keygen(dir.path(), "other");
+    let file = dir.path().join("cp.json");
+    let res = Command::new(HELIOS)
+        .args([
+            "pq",
+            "sign-checkpoint",
+            "--network",
+            "sepolia",
+            "--checkpoint",
+            ROOT,
+            "--key",
+        ])
+        .arg(&signer)
+        .arg("--out")
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(res.status.success());
+
+    let verify = |network: &str, trusted: &std::path::Path| {
+        Command::new(HELIOS)
+            .args(["pq", "verify-checkpoint", "--network", network, "--file"])
+            .arg(&file)
+            .arg("--trusted")
+            .arg(pub_of(trusted))
+            .output()
+            .unwrap()
+    };
+
+    let res = verify("sepolia", &other);
+    assert!(!res.status.success());
+    assert!(String::from_utf8_lossy(&res.stderr).contains("no valid signature"));
+
+    let res = verify("mainnet", &signer);
+    assert!(!res.status.success());
+    assert!(String::from_utf8_lossy(&res.stderr).contains("expected `mainnet`"));
+
+    assert!(verify("sepolia", &signer).status.success());
+}
+
+#[test]
+fn verify_checkpoint_rejects_tampered_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = keygen(dir.path(), "k");
+    let res = Command::new(HELIOS)
+        .args([
+            "pq",
+            "sign-checkpoint",
+            "--network",
+            "mainnet",
+            "--checkpoint",
+            ROOT,
+            "--key",
+        ])
+        .arg(&key)
+        .output()
+        .unwrap();
+    assert!(res.status.success());
+    let tampered = String::from_utf8(res.stdout)
+        .unwrap()
+        .replace(&ROOT[2..], &format!("{}00", &ROOT[2..64]));
+    let file = dir.path().join("cp.json");
+    fs::write(&file, tampered).unwrap();
+
+    let res = Command::new(HELIOS)
+        .args(["pq", "verify-checkpoint", "--network", "mainnet", "--file"])
+        .arg(&file)
+        .arg("--trusted")
+        .arg(pub_of(&key))
+        .output()
+        .unwrap();
+    assert!(!res.status.success());
+}
