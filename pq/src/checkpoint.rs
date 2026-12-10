@@ -83,6 +83,12 @@ pub enum CheckpointError {
     WrongNetwork { got: String, expected: String },
     #[error("no valid signature from a trusted key")]
     NoTrustedSignature,
+    #[error("only {got} of the required {need} trusted keys signed")]
+    NotEnoughSignatures { got: usize, need: usize },
+    #[error(
+        "threshold must be between 1 and the number of trusted keys ({trusted}), got {threshold}"
+    )]
+    InvalidThreshold { threshold: usize, trusted: usize },
     #[error(transparent)]
     Pq(#[from] PqError),
 }
@@ -110,6 +116,26 @@ impl SignedCheckpoint {
             statement,
             signatures,
         })
+    }
+
+    /// Adds a signature from `signer` to an existing file, e.g. when signers sit on different
+    /// machines. Signing again with a key that already signed replaces its old signature.
+    pub fn add_signature(&mut self, signer: &SecretKey) -> Result<(), CheckpointError> {
+        if self.version != 1 {
+            return Err(CheckpointError::UnsupportedVersion(self.version));
+        }
+        let msg = self.statement.signing_bytes()?;
+        let sig = signer.sign(CHECKPOINT_CONTEXT, &msg)?;
+        let alg = signer.algorithm().to_string();
+        let key_id = signer.public_key().key_id();
+        self.signatures
+            .retain(|a| !(a.alg == alg && a.key_id == key_id));
+        self.signatures.push(Attestation {
+            alg,
+            key_id,
+            signature: hex::encode(sig),
+        });
+        Ok(())
     }
 
     /// Returns the trusted keys that produced a valid signature, without duplicates.
@@ -149,14 +175,38 @@ impl SignedCheckpoint {
         network: &str,
         trusted: &[PublicKey],
     ) -> Result<[u8; 32], CheckpointError> {
+        self.verify_threshold(network, trusted, 1)
+    }
+
+    /// Like [`Self::verify`], but requires valid signatures from at least `threshold` distinct
+    /// trusted keys (k-of-n).
+    pub fn verify_threshold(
+        &self,
+        network: &str,
+        trusted: &[PublicKey],
+        threshold: usize,
+    ) -> Result<[u8; 32], CheckpointError> {
+        if threshold == 0 || threshold > trusted.len() {
+            return Err(CheckpointError::InvalidThreshold {
+                threshold,
+                trusted: trusted.len(),
+            });
+        }
         if self.statement.network != network {
             return Err(CheckpointError::WrongNetwork {
                 got: self.statement.network.clone(),
                 expected: network.to_owned(),
             });
         }
-        if self.valid_signers(trusted)?.is_empty() {
+        let got = self.valid_signers(trusted)?.len();
+        if got == 0 {
             return Err(CheckpointError::NoTrustedSignature);
+        }
+        if got < threshold {
+            return Err(CheckpointError::NotEnoughSignatures {
+                got,
+                need: threshold,
+            });
         }
         Ok(self.statement.checkpoint)
     }
@@ -298,5 +348,62 @@ mod tests {
             s.verify("mainnet", &[key(1).public_key()]),
             Err(CheckpointError::UnsupportedVersion(2))
         );
+    }
+
+    #[test]
+    fn threshold_counts_distinct_trusted_signers() {
+        let (a, b, c) = (key(1), key(2), key(3));
+        let trusted = [a.public_key(), b.public_key(), c.public_key()];
+
+        // a signs twice, which must not count as two.
+        let s = signed(&[&a, &a]);
+        assert_eq!(
+            s.verify_threshold("mainnet", &trusted, 2),
+            Err(CheckpointError::NotEnoughSignatures { got: 1, need: 2 })
+        );
+
+        let s = signed(&[&a, &c]);
+        assert_eq!(s.verify_threshold("mainnet", &trusted, 2).unwrap(), ROOT);
+        assert!(matches!(
+            s.verify_threshold("mainnet", &trusted, 3),
+            Err(CheckpointError::NotEnoughSignatures { got: 2, need: 3 })
+        ));
+    }
+
+    #[test]
+    fn signatures_from_untrusted_keys_do_not_count() {
+        let (a, outsider) = (key(1), key(9));
+        let trusted = [a.public_key(), key(2).public_key()];
+        let s = signed(&[&a, &outsider]);
+        assert!(matches!(
+            s.verify_threshold("mainnet", &trusted, 2),
+            Err(CheckpointError::NotEnoughSignatures { got: 1, need: 2 })
+        ));
+    }
+
+    #[test]
+    fn threshold_must_be_satisfiable() {
+        let s = signed(&[&key(1)]);
+        let trusted = [key(1).public_key()];
+        assert!(matches!(
+            s.verify_threshold("mainnet", &trusted, 0),
+            Err(CheckpointError::InvalidThreshold { .. })
+        ));
+        assert!(matches!(
+            s.verify_threshold("mainnet", &trusted, 2),
+            Err(CheckpointError::InvalidThreshold { .. })
+        ));
+    }
+
+    #[test]
+    fn cosigning_adds_or_replaces_a_signature() {
+        let (a, b) = (key(1), key(2));
+        let trusted = [a.public_key(), b.public_key()];
+        let mut s = SignedCheckpoint::from_json(&signed(&[&a]).to_json()).unwrap();
+        s.add_signature(&b).unwrap();
+        assert_eq!(s.verify_threshold("mainnet", &trusted, 2).unwrap(), ROOT);
+
+        s.add_signature(&b).unwrap();
+        assert_eq!(s.signatures.len(), 2);
     }
 }
