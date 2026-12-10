@@ -142,6 +142,14 @@ lto = true
 codegen-units = 1
 panic = "abort"
 
+# SLH-DSA signing is thousands of hash calls. slh-dsa is generic, so the code is instantiated
+# (and optimised, or not) in helios-pq; unoptimised, one signature takes seconds in tests.
+[profile.dev.package.helios-pq]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
 [profile.bench]
 debug = true
 

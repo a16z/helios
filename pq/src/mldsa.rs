@@ -6,7 +6,7 @@ use ml_dsa::{
 };
 use sha2::{Digest, Sha256};
 
-/// An ML-DSA parameter set from FIPS 204.
+/// A signature parameter set: ML-DSA from FIPS 204, or SLH-DSA from FIPS 205.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Algorithm {
     /// NIST security category 2.
@@ -16,11 +16,18 @@ pub enum Algorithm {
     MlDsa65,
     /// NIST security category 5.
     MlDsa87,
+    /// SLH-DSA-SHA2-128s, NIST security category 1. Hash-based; see [`crate::slhdsa`].
+    SlhDsaSha2_128s,
 }
 
 impl Algorithm {
     /// Every supported parameter set.
-    pub const ALL: [Self; 3] = [Self::MlDsa44, Self::MlDsa65, Self::MlDsa87];
+    pub const ALL: [Self; 4] = [
+        Self::MlDsa44,
+        Self::MlDsa65,
+        Self::MlDsa87,
+        Self::SlhDsaSha2_128s,
+    ];
 
     /// Short name used in text encodings, e.g. `mldsa65`.
     pub const fn name(self) -> &'static str {
@@ -28,15 +35,18 @@ impl Algorithm {
             Self::MlDsa44 => "mldsa44",
             Self::MlDsa65 => "mldsa65",
             Self::MlDsa87 => "mldsa87",
+            Self::SlhDsaSha2_128s => "slhdsa-sha2-128s",
         }
     }
 
-    /// COSE algorithm identifier (RFC 9964).
-    pub const fn cose_id(self) -> i64 {
+    /// COSE algorithm identifier (RFC 9964) for the ML-DSA sets. `None` for SLH-DSA, which
+    /// this crate does not map to a COSE value.
+    pub const fn cose_id(self) -> Option<i64> {
         match self {
-            Self::MlDsa44 => -48,
-            Self::MlDsa65 => -49,
-            Self::MlDsa87 => -50,
+            Self::MlDsa44 => Some(-48),
+            Self::MlDsa65 => Some(-49),
+            Self::MlDsa87 => Some(-50),
+            Self::SlhDsaSha2_128s => None,
         }
     }
 
@@ -46,6 +56,7 @@ impl Algorithm {
             Self::MlDsa44 => 1312,
             Self::MlDsa65 => 1952,
             Self::MlDsa87 => 2592,
+            Self::SlhDsaSha2_128s => crate::slhdsa::PUBLIC_KEY_LEN,
         }
     }
 
@@ -55,6 +66,7 @@ impl Algorithm {
             Self::MlDsa44 => 2420,
             Self::MlDsa65 => 3309,
             Self::MlDsa87 => 4627,
+            Self::SlhDsaSha2_128s => crate::slhdsa::SIGNATURE_LEN,
         }
     }
 }
@@ -148,6 +160,7 @@ impl SecretKey {
             Algorithm::MlDsa44 => derive::<MlDsa44>(&self.seed),
             Algorithm::MlDsa65 => derive::<MlDsa65>(&self.seed),
             Algorithm::MlDsa87 => derive::<MlDsa87>(&self.seed),
+            Algorithm::SlhDsaSha2_128s => crate::slhdsa::public_key(&self.seed),
         };
         PublicKey {
             alg: self.alg,
@@ -164,6 +177,7 @@ impl SecretKey {
     }
 
     /// Signs with caller-chosen randomness. An all-zero `rnd` gives the deterministic variant.
+    /// SLH-DSA uses the first 16 bytes of `rnd`.
     pub fn sign_with_rnd(&self, ctx: &[u8], msg: &[u8], rnd: [u8; 32]) -> Result<Vec<u8>, PqError> {
         fn sign<P: MlDsaParams>(seed: &[u8; 32], ctx: &[u8], msg: &[u8], rnd: [u8; 32]) -> Vec<u8> {
             let sk = SigningKey::<P>::from_seed(&Seed::from(*seed));
@@ -182,6 +196,7 @@ impl SecretKey {
             Algorithm::MlDsa44 => sign::<MlDsa44>(&self.seed, ctx, msg, rnd),
             Algorithm::MlDsa65 => sign::<MlDsa65>(&self.seed, ctx, msg, rnd),
             Algorithm::MlDsa87 => sign::<MlDsa87>(&self.seed, ctx, msg, rnd),
+            Algorithm::SlhDsaSha2_128s => crate::slhdsa::sign(&self.seed, ctx, msg, rnd),
         })
     }
 
@@ -267,6 +282,7 @@ impl PublicKey {
             Algorithm::MlDsa44 => verify::<MlDsa44>(&self.bytes, ctx, msg, sig),
             Algorithm::MlDsa65 => verify::<MlDsa65>(&self.bytes, ctx, msg, sig),
             Algorithm::MlDsa87 => verify::<MlDsa87>(&self.bytes, ctx, msg, sig),
+            Algorithm::SlhDsaSha2_128s => crate::slhdsa::verify(&self.bytes, ctx, msg, sig),
         };
         ok.then_some(()).ok_or(PqError::BadSignature)
     }
@@ -389,6 +405,45 @@ mod tests {
             Err(PqError::UnknownAlgorithm("rsa".into()))
         );
         assert!(SecretKey::from_text("mldsa65-secret:zz").is_err());
+    }
+
+    #[test]
+    fn slh_dsa_keys_are_stable_and_signatures_are_fips_205() {
+        let sk = SecretKey::from_seed(Algorithm::SlhDsaSha2_128s, [5; 32]);
+        let pk = sk.public_key();
+        // Same seed, same key.
+        assert_eq!(
+            SecretKey::from_seed(Algorithm::SlhDsaSha2_128s, [5; 32]).public_key(),
+            pk
+        );
+        assert_ne!(
+            SecretKey::from_seed(Algorithm::SlhDsaSha2_128s, [6; 32]).public_key(),
+            pk
+        );
+
+        // Deterministic signing is reproducible, hedged signing is not.
+        let d1 = sk.sign_with_rnd(CTX, b"m", [0; 32]).unwrap();
+        let d2 = sk.sign_with_rnd(CTX, b"m", [0; 32]).unwrap();
+        assert_eq!(d1, d2);
+        let h = sk.sign_with_rnd(CTX, b"m", [9; 32]).unwrap();
+        assert_ne!(d1, h);
+        pk.verify(CTX, b"m", &h).unwrap();
+
+        // Check against the slh-dsa crate's own verifier, outside our wrapper.
+        use slh_dsa::{Sha2_128s, Signature as SlhSig, VerifyingKey as SlhVk};
+        let vk = SlhVk::<Sha2_128s>::try_from(pk.as_bytes()).unwrap();
+        let sig = SlhSig::<Sha2_128s>::try_from(d1.as_slice()).unwrap();
+        vk.try_verify_with_context(b"m", CTX, &sig).unwrap();
+        assert!(vk.try_verify_with_context(b"m", b"other", &sig).is_err());
+
+        assert_eq!(
+            "SLHDSA-SHA2-128S".parse::<Algorithm>().unwrap(),
+            Algorithm::SlhDsaSha2_128s
+        );
+        assert_eq!(
+            SecretKey::from_text(&sk.to_text()).unwrap().algorithm(),
+            Algorithm::SlhDsaSha2_128s
+        );
     }
 
     #[test]
