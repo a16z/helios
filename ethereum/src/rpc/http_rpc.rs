@@ -71,12 +71,18 @@ impl HttpRpc {
 impl<S: ConsensusSpec> ConsensusRpc<S> for HttpRpc {
     fn new(rpc: &str) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
-        let client = reqwest::Client::builder()
+        let client = helios_common::http::client_builder()
             .timeout(Duration::from_secs(30)) // Add request timeout
             .connect_timeout(Duration::from_secs(10)) // Add connection timeout
             .pool_idle_timeout(Duration::from_secs(60)) // Clean up idle connections
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            // Don't fall back to `reqwest::Client::new()`: that would quietly drop whatever TLS
+            // settings an installed client builder asked for.
+            .unwrap_or_else(|_| {
+                helios_common::http::client_builder()
+                    .build()
+                    .expect("building HTTP client")
+            });
 
         #[cfg(target_arch = "wasm32")]
         let client = reqwest::Client::new();

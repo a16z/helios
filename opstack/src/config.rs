@@ -172,11 +172,23 @@ impl Config {
         network: &str,
         cli_provider: Serialized<HashMap<&str, Value>>,
     ) -> Self {
+        // A missing or unreadable file means "no file config", as it did with `Toml::file`.
+        let toml = std::fs::read_to_string(config_path).unwrap_or_default();
+        Self::from_toml(&toml, network, cli_provider)
+    }
+
+    /// Like [`Config::from_file`], but takes the contents of helios.toml, so a caller that has
+    /// already checked those bytes (for example a signature) doesn't read the file twice.
+    pub fn from_toml(
+        toml: &str,
+        network: &str,
+        cli_provider: Serialized<HashMap<&str, Value>>,
+    ) -> Self {
         let network = Network::from_str(network).unwrap();
         let network_config = NetworkConfig::from(network);
 
         let base_provider = Serialized::from(network_config, network.to_string());
-        let toml_provider = Toml::file(config_path).nested();
+        let toml_provider = Toml::string(toml).nested();
 
         let config_res = Figment::new()
             .merge(base_provider)
