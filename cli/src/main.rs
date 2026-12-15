@@ -26,11 +26,20 @@ use helios_ethereum::config::{cli::CliConfig, Config as EthereumConfig};
 use helios_ethereum::{EthereumClient, EthereumClientBuilder};
 use helios_opstack::{config::Config as OpStackConfig, OpStackClient, OpStackClientBuilder};
 
+mod pq;
 mod tui;
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+
+    if let Command::Pq(args) = cli.command {
+        if let Err(err) = pq::run(args) {
+            eprintln!("error: {err:#}");
+            exit(1);
+        }
+        return Ok(());
+    }
 
     if !cli.tui {
         enable_tracer();
@@ -61,6 +70,7 @@ async fn main() -> Result<()> {
                 std::future::pending().await
             }
         }
+        Command::Pq(_) => unreachable!("handled above"),
     }
 
     Ok(())
@@ -127,6 +137,9 @@ enum Command {
     Ethereum(EthereumArgs),
     #[command(name = "opstack")]
     OpStack(OpStackArgs),
+    /// Experimental post-quantum key and checkpoint tools.
+    #[command(name = "pq")]
+    Pq(pq::PqArgs),
 }
 
 #[derive(Args)]
