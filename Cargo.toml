@@ -19,6 +19,7 @@ members = [
     "helios-ts",
     "tests/test-utils",        # ToDo(@eshaan7): find a better way to include this
     "revm-utils",
+    "pq",
 ]
 
 default-members = ["cli"]
