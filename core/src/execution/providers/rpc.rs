@@ -83,7 +83,7 @@ impl<N: NetworkSpec, B: BlockProvider<N>, H: HistoricalBlockProvider<N>>
     ) -> RpcExecutionProvider<N, B, ()> {
         let client = ClientBuilder::default()
             .layer(RetryBackoffLayer::new(100, 50, 300))
-            .http(rpc_url);
+            .http_with_client(http_client(), rpc_url);
 
         let provider = ProviderBuilder::<_, _, N>::default().connect_client(client);
 
@@ -103,7 +103,7 @@ impl<N: NetworkSpec, B: BlockProvider<N>, H: HistoricalBlockProvider<N>>
     ) -> Self {
         let client = ClientBuilder::default()
             .layer(RetryBackoffLayer::new(100, 50, 300))
-            .http(rpc_url);
+            .http_with_client(http_client(), rpc_url);
 
         let provider = ProviderBuilder::<_, _, N>::default().connect_client(client);
 
@@ -525,4 +525,12 @@ impl<N: NetworkSpec, B: BlockProvider<N>, H: HistoricalBlockProvider<N>> Executi
 
         Ok(account_map)
     }
+}
+
+/// The HTTP client for execution RPC requests, built through [`helios_common::http`] so an
+/// application-installed TLS setup applies here too.
+fn http_client() -> helios_common::http::reqwest_alloy::Client {
+    helios_common::http::alloy_client_builder()
+        .build()
+        .expect("building HTTP client")
 }

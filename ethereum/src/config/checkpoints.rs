@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use alloy::primitives::B256;
 use eyre::Result;
-use reqwest::ClientBuilder;
 use retri::{retry, BackoffSettings};
 use serde::{
     de::{self, Error},
@@ -88,13 +87,13 @@ async fn get(url: &Url) -> Result<reqwest::Response> {
     retry(
         || async {
             #[cfg(not(target_arch = "wasm32"))]
-            let client = ClientBuilder::new()
+            let client = helios_common::http::client_builder()
                 .timeout(Duration::from_secs(1))
                 .build()
                 .unwrap();
 
             #[cfg(target_arch = "wasm32")]
-            let client = ClientBuilder::new().build().unwrap();
+            let client = helios_common::http::client_builder().build().unwrap();
 
             Ok::<_, eyre::Report>(client.get(url.as_str()).send().await?)
         },
