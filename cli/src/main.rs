@@ -26,11 +26,20 @@ use helios_ethereum::config::{cli::CliConfig, Config as EthereumConfig};
 use helios_ethereum::{EthereumClient, EthereumClientBuilder};
 use helios_opstack::{config::Config as OpStackConfig, OpStackClient, OpStackClientBuilder};
 
+mod pq;
 mod tui;
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+
+    if let Command::Pq(args) = cli.command {
+        if let Err(err) = pq::run(args) {
+            eprintln!("error: {err:#}");
+            exit(1);
+        }
+        return Ok(());
+    }
 
     if !cli.tui {
         enable_tracer();
@@ -38,7 +47,7 @@ async fn main() -> Result<()> {
 
     match cli.command {
         Command::Ethereum(ethereum) => {
-            let client = ethereum.make_client();
+            let client = ethereum.make_client().await;
             if cli.tui {
                 if let Err(e) = tui::run(client).await {
                     error!(target: "helios::tui", "TUI error: {}", e);
@@ -61,6 +70,7 @@ async fn main() -> Result<()> {
                 std::future::pending().await
             }
         }
+        Command::Pq(_) => unreachable!("handled above"),
     }
 
     Ok(())
@@ -127,6 +137,9 @@ enum Command {
     Ethereum(EthereumArgs),
     #[command(name = "opstack")]
     OpStack(OpStackArgs),
+    /// Experimental post-quantum key and checkpoint tools.
+    #[command(name = "pq")]
+    Pq(pq::PqArgs),
 }
 
 #[derive(Args)]
@@ -151,12 +164,37 @@ struct EthereumArgs {
     load_external_fallback: bool,
     #[arg(short = 's', long, env)]
     strict_checkpoint_age: bool,
+    /// Experimental: start from the checkpoint in this ML-DSA signed checkpoint file or
+    /// http(s) URL (see `helios pq sign-checkpoint`). Requires --checkpoint-signer.
+    #[arg(long, env)]
+    signed_checkpoint: Option<String>,
+    /// Experimental: a public key trusted to sign checkpoints, inline or a path to a .pub
+    /// file. Repeat for several keys.
+    #[arg(long = "checkpoint-signer")]
+    checkpoint_signers: Vec<String>,
+    /// Experimental: how many distinct trusted keys must have signed the checkpoint.
+    #[arg(long)]
+    checkpoint_signer_threshold: Option<usize>,
+    /// Experimental: maximum age in seconds of a signed checkpoint statement.
+    #[arg(long)]
+    signed_checkpoint_max_age: Option<u64>,
 }
 
 impl EthereumArgs {
-    fn make_client(&self) -> EthereumClient {
+    async fn make_client(&self) -> EthereumClient {
         let config_path = home_dir().unwrap().join(".helios/helios.toml");
-        let cli_config = self.as_cli_config();
+        let mut cli_config = self.as_cli_config();
+        match self.signed_checkpoint(&config_path).await {
+            Ok(Some(checkpoint)) => {
+                info!(target: "helios::runner", %checkpoint, "using ML-DSA signed checkpoint");
+                cli_config.checkpoint = Some(checkpoint);
+            }
+            Ok(None) => {}
+            Err(err) => {
+                error!(target: "helios::runner", "{err:#}");
+                exit(1);
+            }
+        }
         let config = EthereumConfig::from_file(&config_path, &self.network, &cli_config);
 
         match EthereumClientBuilder::new()
@@ -170,6 +208,19 @@ impl EthereumArgs {
                 exit(1);
             }
         }
+    }
+
+    async fn signed_checkpoint(&self, config_path: &std::path::Path) -> Result<Option<B256>> {
+        let flags = pq::SignedCheckpointSettings {
+            signed_checkpoint: self.signed_checkpoint.clone(),
+            checkpoint_signers: self.checkpoint_signers.clone(),
+            checkpoint_signer_threshold: self.checkpoint_signer_threshold,
+            signed_checkpoint_max_age: self.signed_checkpoint_max_age,
+        };
+        pq::SignedCheckpointSettings::from_toml(config_path, &self.network)?
+            .merge(flags)
+            .resolve(&self.network, self.checkpoint, pq::unix_now()?)
+            .await
     }
 
     fn as_cli_config(&self) -> CliConfig {
