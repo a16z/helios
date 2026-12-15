@@ -13,3 +13,9 @@ tokio.workspace = true
 thiserror.workspace = true
 async-trait.workspace = true
 hex.workspace = true
+reqwest.workspace = true
+# The reqwest major alloy uses, so callers can hand alloy a configured client.
+reqwest_alloy = { package = "reqwest", version = "0.13.4", default-features = false }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util"] }
