@@ -193,9 +193,9 @@ impl EthereumArgs {
     async fn make_client(&self) -> EthereumClient {
         install_pq_tls_or_exit(self.pq_tls);
         let config_path = home_dir().unwrap().join(".helios/helios.toml");
-        check_config_signature_or_exit(&config_path, &self.config_signers);
+        let toml = load_config_or_exit(&config_path, &self.config_signers);
         let mut cli_config = self.as_cli_config();
-        match self.signed_checkpoint(&config_path).await {
+        match self.signed_checkpoint(&toml).await {
             Ok(Some(checkpoint)) => {
                 info!(target: "helios::runner", %checkpoint, "using ML-DSA signed checkpoint");
                 cli_config.checkpoint = Some(checkpoint);
@@ -206,7 +206,7 @@ impl EthereumArgs {
                 exit(1);
             }
         }
-        let config = EthereumConfig::from_file(&config_path, &self.network, &cli_config);
+        let config = EthereumConfig::from_toml(&toml, &self.network, &cli_config);
 
         match EthereumClientBuilder::new()
             .with_file_db()
@@ -221,14 +221,14 @@ impl EthereumArgs {
         }
     }
 
-    async fn signed_checkpoint(&self, config_path: &std::path::Path) -> Result<Option<B256>> {
+    async fn signed_checkpoint(&self, toml: &str) -> Result<Option<B256>> {
         let flags = pq::SignedCheckpointSettings {
             signed_checkpoint: self.signed_checkpoint.clone(),
             checkpoint_signers: self.checkpoint_signers.clone(),
             checkpoint_signer_threshold: self.checkpoint_signer_threshold,
             signed_checkpoint_max_age: self.signed_checkpoint_max_age,
         };
-        pq::SignedCheckpointSettings::from_toml(config_path, &self.network)?
+        pq::SignedCheckpointSettings::from_toml(toml, &self.network)?
             .merge(flags)
             .resolve(&self.network, self.checkpoint, pq::unix_now()?)
             .await
@@ -292,9 +292,9 @@ impl OpStackArgs {
     fn make_client(&self) -> OpStackClient {
         install_pq_tls_or_exit(self.pq_tls);
         let config_path = home_dir().unwrap().join(".helios/helios.toml");
-        check_config_signature_or_exit(&config_path, &self.config_signers);
+        let toml = load_config_or_exit(&config_path, &self.config_signers);
         let cli_provider = self.as_provider();
-        let config = OpStackConfig::from_file(&config_path, &self.network, cli_provider);
+        let config = OpStackConfig::from_toml(&toml, &self.network, cli_provider);
 
         match OpStackClientBuilder::new().config(config).build() {
             Ok(client) => client,
@@ -350,10 +350,14 @@ fn install_pq_tls_or_exit(policy: Option<helios_pq::tls::PqTlsPolicy>) {
     info!(target: "helios::runner", %policy, "using rustls with post-quantum key exchange");
 }
 
-fn check_config_signature_or_exit(config_path: &std::path::Path, signers: &[String]) {
-    if let Err(err) = pq::check_config_signature(config_path, signers) {
-        error!(target: "helios::runner", "{err:#}");
-        exit(1);
+/// Reads helios.toml once, checking `--config-signer` against the same bytes.
+fn load_config_or_exit(config_path: &std::path::Path, signers: &[String]) -> String {
+    match pq::load_config(config_path, signers) {
+        Ok(toml) => toml,
+        Err(err) => {
+            error!(target: "helios::runner", "{err:#}");
+            exit(1);
+        }
     }
 }
 

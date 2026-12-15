@@ -290,35 +290,50 @@ fn sign_file(file: &Path, key: &Path) -> Result<()> {
 
 /// Checks `<file>.sig` over `file` against `trusted` and returns the signing key.
 pub(crate) fn verify_file(file: &Path, trusted: &[String]) -> Result<PublicKey> {
+    let contents = fs::read(file).wrap_err_with(|| format!("reading {}", file.display()))?;
+    verify_bytes(file, &contents, trusted)
+}
+
+/// Checks `<file>.sig` against `contents`, which the caller has already read from `file`.
+fn verify_bytes(file: &Path, contents: &[u8], trusted: &[String]) -> Result<PublicKey> {
     let trusted = trusted
         .iter()
         .map(|t| parse_trusted(t))
         .collect::<Result<Vec<_>>>()?;
-    let contents = fs::read(file).wrap_err_with(|| format!("reading {}", file.display()))?;
     let sig_file = sig_path(file);
     let sig = fs::read_to_string(&sig_file)
         .wrap_err_with(|| format!("reading {}", sig_file.display()))?;
     let sig = DetachedSignature::from_json(&sig)
         .wrap_err_with(|| format!("parsing {}", sig_file.display()))?;
     let pk = sig
-        .verify(&contents, &trusted)
+        .verify(contents, &trusted)
         .wrap_err_with(|| format!("{} does not match {}", sig_file.display(), file.display()))?;
     Ok(pk.clone())
 }
 
-/// For `--config-signer`: with no signers configured this does nothing; otherwise the config
-/// file must exist and carry a valid signature from one of them.
-pub(crate) fn check_config_signature(config: &Path, signers: &[String]) -> Result<()> {
-    if signers.is_empty() {
-        return Ok(());
+/// Reads helios.toml once and returns its contents. With `--config-signer`, the file must exist
+/// and carry a valid signature from one of the signers, and it is the same bytes that were
+/// verified that get returned, so the file can't change between the check and its use.
+/// Without signers, a missing file gives an empty config, as before.
+pub(crate) fn load_config(config: &Path, signers: &[String]) -> Result<String> {
+    let bytes = match fs::read(config) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound && signers.is_empty() => {
+            return Ok(String::new())
+        }
+        Err(err) => {
+            return Err(err).wrap_err_with(|| format!("reading {}", config.display()));
+        }
+    };
+    if !signers.is_empty() {
+        let pk = verify_bytes(config, &bytes, signers)?;
+        tracing::info!(
+            target: "helios::runner",
+            key = %pk.key_id(),
+            "config signature verified"
+        );
     }
-    let pk = verify_file(config, signers)?;
-    tracing::info!(
-        target: "helios::runner",
-        key = %pk.key_id(),
-        "config signature verified"
-    );
-    Ok(())
+    String::from_utf8(bytes).wrap_err_with(|| format!("{} is not valid UTF-8", config.display()))
 }
 
 /// Default for `signed_checkpoint_max_age`, matching Helios' 14 day `max_checkpoint_age`.
@@ -338,18 +353,18 @@ pub(crate) struct SignedCheckpointSettings {
 }
 
 impl SignedCheckpointSettings {
-    /// Reads the settings from the `[<network>]` table of a helios.toml file. A missing file or
-    /// missing keys simply give empty settings.
-    pub(crate) fn from_toml(path: &Path, network: &str) -> Result<Self> {
+    /// Reads the settings from the `[<network>]` table of helios.toml contents. Missing keys
+    /// simply give empty settings.
+    pub(crate) fn from_toml(toml: &str, network: &str) -> Result<Self> {
         use figment::{
             providers::{Format, Toml},
             Figment,
         };
         Figment::new()
-            .merge(Toml::file(path).nested())
+            .merge(Toml::string(toml).nested())
             .select(network)
             .extract()
-            .wrap_err_with(|| format!("reading signed checkpoint settings from {}", path.display()))
+            .wrap_err("reading signed checkpoint settings from helios.toml")
     }
 
     /// Overlays `flags` on top of `self`.
@@ -633,7 +648,9 @@ mod tests {
             ),
         )
         .unwrap();
-        let from_file = SignedCheckpointSettings::from_toml(&toml, "mainnet").unwrap();
+        let from_file =
+            SignedCheckpointSettings::from_toml(&fs::read_to_string(&toml).unwrap(), "mainnet")
+                .unwrap();
         assert_eq!(
             from_file.signed_checkpoint,
             Some(f.file.display().to_string())
@@ -647,9 +664,11 @@ mod tests {
         assert_eq!(merged.checkpoint_signer_threshold, Some(2));
         assert_eq!(merged.checkpoint_signers.len(), 1);
 
-        let missing =
-            SignedCheckpointSettings::from_toml(&f.dir.path().join("nope.toml"), "mainnet");
-        assert_eq!(missing.unwrap(), SignedCheckpointSettings::default());
+        let empty = SignedCheckpointSettings::from_toml("", "mainnet");
+        assert_eq!(empty.unwrap(), SignedCheckpointSettings::default());
+
+        let other_network = SignedCheckpointSettings::from_toml("[sepolia]\nfoo = 1\n", "mainnet");
+        assert_eq!(other_network.unwrap(), SignedCheckpointSettings::default());
     }
 
     /// Serves `body` once on a local port and returns the URL.
@@ -792,5 +811,34 @@ mod tests {
             "ok"
         );
         assert!(alloy.get(&classic_url).send().await.is_err());
+    }
+
+    #[test]
+    fn load_config_verifies_the_bytes_it_returns() {
+        let dir = tempfile::tempdir().unwrap();
+        let toml = dir.path().join("helios.toml");
+        let key = SecretKey::from_seed(Algorithm::MlDsa44, [1; 32]);
+        let trusted = vec![key.public_key().to_text()];
+        let contents = "[mainnet]\nconsensus_rpc = \"https://example.org\"\n";
+
+        // No file and no signers: empty config. No file but signers: an error.
+        assert_eq!(load_config(&toml, &[]).unwrap(), "");
+        assert!(load_config(&toml, &trusted).is_err());
+
+        fs::write(&toml, contents).unwrap();
+        // Unsigned, and no signers asked for: fine.
+        assert_eq!(load_config(&toml, &[]).unwrap(), contents);
+        // Signers asked for but no .sig.
+        assert!(format!("{:#}", load_config(&toml, &trusted).unwrap_err()).contains(".sig"));
+
+        let sig = DetachedSignature::sign(&key, contents.as_bytes()).unwrap();
+        fs::write(sig_path(&toml), sig.to_json()).unwrap();
+        assert_eq!(load_config(&toml, &trusted).unwrap(), contents);
+
+        // Edited after signing.
+        fs::write(&toml, format!("{contents}# edited\n")).unwrap();
+        assert!(
+            format!("{:#}", load_config(&toml, &trusted).unwrap_err()).contains("does not match")
+        );
     }
 }
