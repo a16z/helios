@@ -46,12 +46,21 @@ pub struct Config {
 
 impl Config {
     pub fn from_file(config_path: &PathBuf, network: &str, cli_config: &CliConfig) -> Self {
+        // A missing or unreadable file means "no file config", as it did with `Toml::file`.
+        let toml = std::fs::read_to_string(config_path).unwrap_or_default();
+        Self::from_toml(&toml, network, cli_config)
+    }
+
+    /// Like [`Config::from_file`], but takes the contents of helios.toml. A caller that checks
+    /// the file first (for example a signature) can read it once and hand the same bytes to
+    /// both, instead of having the file read again after the check.
+    pub fn from_toml(toml: &str, network: &str, cli_config: &CliConfig) -> Self {
         let base_config = Network::from_str(network)
             .map(|n| n.to_base_config())
             .unwrap_or(BaseConfig::default());
 
         let base_provider = Serialized::from(base_config, network);
-        let toml_provider = Toml::file(config_path).nested();
+        let toml_provider = Toml::string(toml).nested();
         let cli_provider = cli_config.as_provider(network);
 
         let config_res = Figment::new()
