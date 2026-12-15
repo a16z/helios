@@ -258,6 +258,17 @@ fn ensure_trusted_block_valid<N: NetworkSpec>(
     Ok(())
 }
 
+/// The `error` field of an `eth_createAccessList` response. A revert reports its output and a
+/// halt (out of gas, invalid opcode, ...) its reason, so a failed execution is never reported
+/// as a success.
+fn access_list_error<H: std::fmt::Debug>(result: &ExecutionResult<H>) -> Option<String> {
+    match result {
+        ExecutionResult::Success { .. } => None,
+        ExecutionResult::Revert { output, .. } => Some(output.to_string()),
+        ExecutionResult::Halt { reason, .. } => Some(format!("execution halted: {reason:?}")),
+    }
+}
+
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl<N: NetworkSpec, C: Consensus<N::BlockResponse>, E: ExecutionProvider<N>> HeliosApi<N>
@@ -375,8 +386,7 @@ impl<N: NetworkSpec, C: Consensus<N::BlockResponse>, E: ExecutionProvider<N>> He
                 .collect::<Vec<_>>()
                 .into(),
             gas_used: U256::from(result.tx_gas_used()),
-            error: matches!(result, ExecutionResult::Revert { .. })
-                .then_some(result.output().unwrap().to_string()),
+            error: access_list_error(&result),
         };
 
         Ok(access_list_result)
@@ -630,13 +640,16 @@ impl<N: NetworkSpec, C: Consensus<N::BlockResponse>, E: ExecutionProvider<N>> He
 
 #[cfg(test)]
 mod tests {
-    use super::ensure_trusted_block_valid;
+    use super::{access_list_error, ensure_trusted_block_valid};
     use alloy::{
         consensus::proofs::{calculate_transaction_root, calculate_withdrawals_root},
-        primitives::B256,
+        primitives::{Bytes, B256},
         rpc::types::{Block, BlockTransactions},
     };
     use helios_ethereum::spec::Ethereum;
+    use revm::context::result::{
+        ExecutionResult, HaltReason, OutOfGasError, Output, ResultGas, SuccessReason,
+    };
 
     fn full_block() -> Block {
         let mut block = helios_test_utils::rpc_block();
@@ -689,5 +702,33 @@ mod tests {
                 "accepted forged {field}"
             );
         }
+    }
+
+    #[test]
+    fn access_list_error_reports_failed_executions() {
+        let success = ExecutionResult::<HaltReason>::Success {
+            reason: SuccessReason::Stop,
+            gas: ResultGas::default(),
+            logs: vec![],
+            output: Output::Call(Bytes::new()),
+        };
+        assert_eq!(access_list_error(&success), None);
+
+        let revert = ExecutionResult::<HaltReason>::Revert {
+            gas: ResultGas::default(),
+            logs: vec![],
+            output: Bytes::from_static(&[0xde, 0xad]),
+        };
+        assert_eq!(access_list_error(&revert).as_deref(), Some("0xdead"));
+
+        let halt = ExecutionResult::Halt {
+            reason: HaltReason::OutOfGas(OutOfGasError::Basic),
+            gas: ResultGas::default(),
+            logs: vec![],
+        };
+        assert_eq!(
+            access_list_error(&halt).as_deref(),
+            Some("execution halted: OutOfGas(Basic)")
+        );
     }
 }
