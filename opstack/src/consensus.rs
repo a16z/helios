@@ -137,10 +137,7 @@ impl Inner {
             .server_url
             .join("latest")
             .map_err(|e| eyre!("Failed to construct latest URL: {}", e))?;
-        let commitment = reqwest::get(url)
-            .await?
-            .json::<SequencerCommitment>()
-            .await?;
+        let commitment = http_get(url).await?.json::<SequencerCommitment>().await?;
 
         let curr_signer = *self
             .unsafe_signer
@@ -228,7 +225,7 @@ fn verify_unsafe_signer(config: Config, signer: Arc<Mutex<Address>>) {
                 .consensus_rpc
                 .join(&format!("unsafe_signer_proof/{}", block.header.hash))
                 .map_err(|e| eyre!("Failed to construct proof URL: {}", e))?;
-            let proof = reqwest::get(url)
+            let proof = http_get(url)
                 .await?
                 .json::<EIP1186AccountProofResponse>()
                 .await?;
@@ -431,5 +428,54 @@ mod tests {
         assert!(Filter::new()
             .event_signature(topic)
             .matches_bloom(block.header.logs_bloom));
+    }
+}
+
+/// GET through [`helios_common::http`], so an application-installed client builder (for
+/// example one with a post-quantum TLS policy) applies to the op consensus server too.
+/// Like `reqwest::get`, this builds a new client per request.
+async fn http_get(url: Url) -> reqwest::Result<reqwest::Response> {
+    helios_common::http::client_builder()
+        .build()?
+        .get(url)
+        .send()
+        .await
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod http_get_tests {
+    use super::*;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    #[tokio::test]
+    async fn uses_the_installed_client_builder() {
+        helios_common::http::set_client_builder(|| {
+            reqwest::Client::builder().user_agent("helios-opstack-hook-test")
+        })
+        .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0; 4096];
+            let n = s.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{req}",
+                req.len()
+            );
+            s.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let url = Url::parse(&format!("http://{addr}/latest")).unwrap();
+        let body = http_get(url).await.unwrap().text().await.unwrap();
+        assert!(
+            body.contains("user-agent: helios-opstack-hook-test"),
+            "{body}"
+        );
     }
 }
