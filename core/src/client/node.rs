@@ -7,7 +7,7 @@ use alloy::network::{primitives::HeaderResponse, BlockResponse};
 use alloy::primitives::{Address, Bytes, B256, U256};
 use alloy::rpc::types::{
     state::StateOverride, AccessListItem, AccessListResult, EIP1186AccountProofResponse,
-    EIP1186StorageProof, Filter, Log, SyncInfo, SyncStatus,
+    EIP1186StorageProof, Filter, FilterBlockOption, Log, SyncInfo, SyncStatus,
 };
 use async_trait::async_trait;
 use eyre::{eyre, Result};
@@ -403,6 +403,7 @@ impl<N: NetworkSpec, C: Consensus<N::BlockResponse>, E: ExecutionProvider<N>> He
     }
 
     async fn get_block_transaction_count(&self, block_id: BlockId) -> Result<Option<u64>> {
+        self.check_blocktag_age(&block_id).await?;
         let block = self.execution.get_block(block_id, false).await?;
         Ok(block.map(|block| block.transactions().hashes().len() as u64))
     }
@@ -489,6 +490,19 @@ impl<N: NetworkSpec, C: Consensus<N::BlockResponse>, E: ExecutionProvider<N>> He
     }
 
     async fn get_logs(&self, filter: &Filter) -> Result<Vec<Log>> {
+        // A missing range bound means `latest`.
+        if let FilterBlockOption::Range {
+            from_block,
+            to_block,
+        } = filter.block_option
+        {
+            if [from_block, to_block]
+                .iter()
+                .any(|bound| bound.is_none_or(|tag| tag.is_latest()))
+            {
+                self.check_head_age().await?;
+            }
+        }
         self.execution.get_logs(filter).await
     }
 
@@ -535,6 +549,7 @@ impl<N: NetworkSpec, C: Consensus<N::BlockResponse>, E: ExecutionProvider<N>> He
     }
 
     async fn get_blob_base_fee(&self) -> Result<U256> {
+        self.check_head_age().await?;
         let block_id = BlockNumberOrTag::Latest.into();
         let block = self
             .execution
