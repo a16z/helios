@@ -401,7 +401,7 @@ pub fn force_update<S: ConsensusSpec>(store: &mut LightClientStore<S>, current_s
 pub fn expected_current_slot(now: SystemTime, genesis_time: u64) -> u64 {
     let now = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
 
-    let since_genesis = now - genesis_time;
+    let since_genesis = now.saturating_sub(genesis_time);
 
     since_genesis / 12
 }
@@ -640,4 +640,12 @@ mod tests {
         assert_eq!(store.optimistic_header.beacon().slot, 1);
         assert!(store.best_valid_update.is_none());
     }
+    #[test]
+    fn expected_current_slot_before_genesis_does_not_underflow() {
+        let genesis_time = 1_606_824_023;
+        let before_genesis = UNIX_EPOCH + std::time::Duration::from_secs(genesis_time - 1);
+        assert_eq!(expected_current_slot(before_genesis, genesis_time), 0);
+        assert_eq!(expected_current_slot(UNIX_EPOCH, genesis_time), 0);
+    }
+
 }
