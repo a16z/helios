@@ -14,7 +14,8 @@ use crate::consensus_spec::ConsensusSpec;
 use crate::errors::ConsensusError;
 use crate::proof::{
     is_current_committee_proof_valid, is_execution_block_hash_proof_valid,
-    is_execution_payload_proof_valid, is_finality_proof_valid, is_next_committee_proof_valid,
+    is_execution_payload_proof_valid, is_finality_proof_valid, is_finality_root_proof_valid,
+    is_next_committee_proof_valid,
 };
 use crate::types::bls::Signature;
 use crate::types::{
@@ -319,6 +320,19 @@ pub fn verify_generic_update<S: ConsensusSpec>(
         } else {
             return Err(ConsensusError::InvalidFinalityProof.into());
         }
+    } else if let Some(finality_branch) = &update.finality_branch {
+        // A missing finalized header means the genesis checkpoint, whose root is zero.
+        let is_valid = is_finality_root_proof_valid(
+            update.attested_header.beacon(),
+            B256::ZERO,
+            finality_branch,
+            update_attested_epoch,
+            forks,
+        );
+
+        if !is_valid {
+            return Err(ConsensusError::InvalidFinalityProof.into());
+        }
     }
 
     if update.next_sync_committee.is_some() != update.next_sync_committee_branch.is_some() {
@@ -546,7 +560,21 @@ fn is_valid_header<S: ConsensusSpec>(header: &LightClientHeader, forks: &Forks) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{consensus_spec::MinimalConsensusSpec, types::LightClientHeaderBellatrix};
+    use crate::{
+        consensus_spec::MinimalConsensusSpec,
+        types::{
+            bls::{PublicKey, Signature},
+            Fork, LightClientHeaderBellatrix, SyncAggregate, SyncCommittee, UpdateBase,
+        },
+        utils::{calculate_fork_version, compute_committee_sign_root, compute_fork_data_root},
+    };
+    use bls12_381::{
+        hash_to_curve::{ExpandMsgXmd, HashToCurve},
+        G1Affine, G1Projective, G2Affine, G2Projective, Scalar,
+    };
+    use sha2::{Digest, Sha256};
+    use ssz::Decode;
+    use ssz_types::{BitVector, FixedVector};
 
     #[test]
     fn rejects_committee_branch_without_committee() {
@@ -639,5 +667,218 @@ mod tests {
         assert_eq!(store.finalized_header.beacon().slot, 1);
         assert_eq!(store.optimistic_header.beacon().slot, 1);
         assert!(store.best_valid_update.is_none());
+    }
+
+    const COMMITTEE_SIZE: usize = 32;
+    const GENESIS_ROOT: B256 = B256::ZERO;
+    const GARBAGE_FINALITY_BRANCH: [B256; 6] = [B256::repeat_byte(0x77); 6];
+    const CURRENT_SLOT: u64 = 2;
+
+    fn inactive_fork() -> Fork {
+        Fork {
+            epoch: u64::MAX,
+            ..Default::default()
+        }
+    }
+
+    /// Bellatrix-layout headers and a depth-6 finality branch.
+    fn pre_capella_forks() -> Forks {
+        Forks {
+            capella: inactive_fork(),
+            deneb: inactive_fork(),
+            electra: inactive_fork(),
+            fulu: inactive_fork(),
+            gloas: inactive_fork(),
+            ..Default::default()
+        }
+    }
+
+    fn secret(index: usize) -> Scalar {
+        Scalar::from(index as u64 + 1)
+    }
+
+    fn committee() -> SyncCommittee<MinimalConsensusSpec> {
+        let mut keys = Vec::with_capacity(COMMITTEE_SIZE);
+        let mut aggregate = G1Projective::identity();
+        for index in 0..COMMITTEE_SIZE {
+            let point = G1Affine::from(G1Affine::generator() * secret(index));
+            aggregate += G1Projective::from(point);
+            keys.push(PublicKey::from_ssz_bytes(&point.to_compressed()).unwrap());
+        }
+
+        SyncCommittee {
+            pubkeys: FixedVector::new(keys).unwrap(),
+            aggregate_pubkey: PublicKey::from_ssz_bytes(&G1Affine::from(aggregate).to_compressed())
+                .unwrap(),
+        }
+    }
+
+    fn signed_store() -> LightClientStore<MinimalConsensusSpec> {
+        LightClientStore {
+            current_sync_committee: committee(),
+            ..Default::default()
+        }
+    }
+
+    fn bellatrix_header(slot: u64, state_root: B256) -> LightClientHeader {
+        LightClientHeader::Bellatrix(LightClientHeaderBellatrix {
+            beacon: BeaconBlockHeader {
+                slot,
+                state_root,
+                ..Default::default()
+            },
+        })
+    }
+
+    fn sign_attested_header(
+        attested: &BeaconBlockHeader,
+        signature_slot: u64,
+        forks: &Forks,
+    ) -> Signature {
+        let fork_version =
+            calculate_fork_version::<MinimalConsensusSpec>(forks, signature_slot.saturating_sub(1));
+        let fork_data_root = compute_fork_data_root(fork_version, GENESIS_ROOT);
+        let signing_root = compute_committee_sign_root(attested.tree_hash_root(), fork_data_root);
+
+        const DST: &[u8] = b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
+        let hash = <G2Projective as HashToCurve<ExpandMsgXmd<Sha256>>>::hash_to_curve(
+            signing_root.as_slice(),
+            DST,
+        );
+        let secret_key = (0..COMMITTEE_SIZE).fold(Scalar::zero(), |acc, index| acc + secret(index));
+        Signature::from_ssz_bytes(&G2Affine::from(hash * secret_key).to_compressed()).unwrap()
+    }
+
+    fn signed_update(
+        finalized_header: LightClientHeader,
+        finality_branch: [B256; 6],
+        attested_state_root: B256,
+    ) -> Update<MinimalConsensusSpec> {
+        let forks = pre_capella_forks();
+        let attested_header = bellatrix_header(1, attested_state_root);
+        let mut bits = BitVector::new();
+        for index in 0..COMMITTEE_SIZE {
+            bits.set(index, true).unwrap();
+        }
+
+        Update::Base(UpdateBase {
+            attested_header: attested_header.clone(),
+            next_sync_committee: Default::default(),
+            next_sync_committee_branch: Default::default(),
+            finalized_header,
+            finality_branch: FixedVector::new(finality_branch.to_vec()).unwrap(),
+            sync_aggregate: SyncAggregate {
+                sync_committee_bits: bits,
+                sync_committee_signature: sign_attested_header(
+                    attested_header.beacon(),
+                    CURRENT_SLOT,
+                    &forks,
+                ),
+            },
+            signature_slot: CURRENT_SLOT,
+        })
+    }
+
+    fn compute_merkle_root(leaf_root: B256, branch: &[B256], index: usize) -> B256 {
+        let mut derived_root = leaf_root;
+        let mut hasher = Sha256::new();
+
+        for (i, node) in branch.iter().enumerate() {
+            if !(index / 2usize.pow(i as u32)).is_multiple_of(2) {
+                hasher.update(node);
+                hasher.update(derived_root);
+            } else {
+                hasher.update(derived_root);
+                hasher.update(node);
+            }
+
+            derived_root = B256::from_slice(hasher.finalize_reset().as_slice());
+        }
+
+        derived_root
+    }
+
+    fn assert_invalid_finality_proof(result: Result<()>) {
+        let err = result.expect_err("expected InvalidFinalityProof");
+        assert!(
+            matches!(
+                err.downcast_ref::<ConsensusError>(),
+                Some(ConsensusError::InvalidFinalityProof)
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn empty_finalized_header_with_nonzero_finality_branch_is_rejected() {
+        let update = signed_update(
+            LightClientHeader::default(),
+            GARBAGE_FINALITY_BRANCH,
+            B256::repeat_byte(0x11),
+        );
+        assert_invalid_finality_proof(verify_update(
+            &update,
+            CURRENT_SLOT,
+            &signed_store(),
+            GENESIS_ROOT,
+            &pre_capella_forks(),
+        ));
+    }
+
+    #[test]
+    fn slot_zero_finalized_header_with_nonzero_fields_and_branch_is_rejected() {
+        let mut finalized_header = bellatrix_header(0, B256::repeat_byte(0x99));
+        if let LightClientHeader::Bellatrix(header) = &mut finalized_header {
+            header.beacon.proposer_index = 9;
+            header.beacon.body_root = B256::repeat_byte(0x99);
+        }
+
+        let update = signed_update(
+            finalized_header,
+            GARBAGE_FINALITY_BRANCH,
+            B256::repeat_byte(0x11),
+        );
+        assert_invalid_finality_proof(verify_update(
+            &update,
+            CURRENT_SLOT,
+            &signed_store(),
+            GENESIS_ROOT,
+            &pre_capella_forks(),
+        ));
+    }
+
+    #[test]
+    fn empty_finalized_header_with_zero_root_finality_proof_is_accepted() {
+        // Pre-Electra finalized_root is generalized index 41 at depth 6.
+        let branch = [B256::repeat_byte(0x22); 6];
+        let state_root = compute_merkle_root(B256::ZERO, &branch, 41);
+        let update = signed_update(LightClientHeader::default(), branch, state_root);
+
+        verify_update(
+            &update,
+            CURRENT_SLOT,
+            &signed_store(),
+            GENESIS_ROOT,
+            &pre_capella_forks(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn empty_finalized_header_with_zero_finality_branch_is_accepted() {
+        let update = signed_update(
+            LightClientHeader::default(),
+            [B256::ZERO; 6],
+            B256::repeat_byte(0x11),
+        );
+
+        verify_update(
+            &update,
+            CURRENT_SLOT,
+            &signed_store(),
+            GENESIS_ROOT,
+            &pre_capella_forks(),
+        )
+        .unwrap();
     }
 }
