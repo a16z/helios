@@ -14,6 +14,24 @@ pub fn is_finality_proof_valid(
     current_epoch: u64,
     forks: &Forks,
 ) -> bool {
+    is_finality_root_proof_valid(
+        attested_header,
+        finality_header.tree_hash_root(),
+        finality_branch,
+        current_epoch,
+        forks,
+    )
+}
+
+/// `finalized_root` is the finalized header's beacon root, or `B256::ZERO` when the
+/// attested state's finalized checkpoint is the genesis one.
+pub fn is_finality_root_proof_valid(
+    attested_header: &BeaconBlockHeader,
+    finalized_root: B256,
+    finality_branch: &[B256],
+    current_epoch: u64,
+    forks: &Forks,
+) -> bool {
     let (index, depth) = if current_epoch >= forks.gloas.epoch {
         (223, 9)
     } else if current_epoch >= forks.electra.epoch {
@@ -22,9 +40,9 @@ pub fn is_finality_proof_valid(
         (41, 6)
     };
 
-    is_proof_valid(
+    is_root_proof_valid(
         attested_header.state_root,
-        finality_header,
+        finalized_root,
         finality_branch,
         depth,
         index,
